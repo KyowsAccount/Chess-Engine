@@ -1,10 +1,13 @@
 """Stockfish UCI analysis and move annotations for standard chess."""
 import json
+import math
 import shutil
 from pathlib import Path
 
 import chess
 import chess.engine
+
+from endgame_review import apply_tablebase
 
 BOOK = json.loads(Path(__file__).with_name("openings.json").read_text())
 
@@ -77,7 +80,7 @@ def classify(loss, best_move, best_expectation, runner_up, *, sacrifice=False, f
         ):
             return "Ótimo"
         return "Melhor"
-    for limit, label in ((0.02, "Excelente"), (0.05, "Bom"), (0.10, "Imprecisão"), (0.20, "Erro")):
+    for limit, label in ((0.02, "Excelente"), (0.05, "Bom"), (0.10, "Imprecisão"), (0.15, "Erro")):
         if loss <= limit + 1e-9:
             return label
     return "Capivarada"
@@ -87,37 +90,75 @@ def opening_key(board):
     return " ".join(board.fen().split()[:4])
 
 
+def expectation(score):
+    """Calibrate centipawns to expected game points from the mover's perspective."""
+    if score.is_mate():
+        return float(score > chess.engine.Cp(0))
+    scaled = 0.00368208 * score.score()
+    odds = math.exp(-abs(scaled))
+    return 1/(1+odds) if scaled >= 0 else odds/(1+odds)
+
+
+def _analyse(engine, board, depth, root_moves=None):
+    lines = engine.analyse(board, chess.engine.Limit(depth=depth), multipv=2, root_moves=root_moves)
+    for line in lines:
+        # Stockfish can give a small nonzero score to a terminal draw.
+        child = board.copy(stack=True)
+        child.push(line["pv"][0])
+        outcome = child.outcome()
+        if outcome and outcome.winner is None:
+            line["score"] = chess.engine.PovScore(chess.engine.Cp(0), board.turn)
+    return lines
+
+
+def _quiet_best(lines, played, color, depth):
+    if (played is None or len(lines) != 2
+            or any(line["depth"] < depth or line["score"].pov(color).is_mate() for line in lines)):
+        return None
+    best, second = (expectation(line["score"].pov(color)) for line in lines)
+    actual = expectation(played["score"].pov(color))
+    return lines[0]["pv"][0] if 0.35 <= best <= 0.65 and best-actual <= 0.012 and abs(best-second) < 0.10 else None
+
+
+def _search(engine, board, move, offered):
+    deepest = min(SEARCH_DEPTH, 24)
+    stages = [depth for depth in (16, 20) if depth < deepest] + [deepest]
+    previous_best = None
+    for depth in stages:
+        if depth == 20 and depth < deepest and previous_best is None:
+            continue
+        lines = _analyse(engine, board, depth)
+        played = next((line for line in lines if line["pv"][0] == move), None)
+        stable_best = None if offered else _quiet_best(lines, played, board.turn, depth)
+        if depth == 20 and stable_best is not None and stable_best == previous_best:
+            break
+        previous_best = stable_best
+    runner_up = expectation(lines[1]["score"].pov(board.turn)) if len(lines) > 1 else None
+    if played is None:
+        lines = _analyse(engine, board, depth, root_moves=[lines[0]["pv"][0], move])
+        played = next((line for line in lines if line["pv"][0] == move), None)
+        if played is None or len(lines) != 2:
+            raise ValueError("O motor não confirmou as duas alternativas.")
+        runner_up = max(runner_up or 0, expectation(lines[1]["score"].pov(board.turn)))
+    return lines[0], played, runner_up
+
+
+def _mate_event(best_mate, played_mate):
+    if best_mate is not None and 0 < best_mate < (played_mate or 0):
+        return "delayed"
+    if (played_mate or 0) < 0 <= (best_mate or 0):
+        return "allowed"
+    if (best_mate or 0) > 0 >= (played_mate or 0):
+        return "lost"
+    return None
+
+
 def review(board, move):
     if not board.is_valid() or not board.is_legal(move) or board.is_game_over():
         raise ValueError("A posição precisa admitir o lance indicado.")
     node = shutil.which("node")
     if not node:
         raise ValueError("Instale o Node.js para usar o Stockfish no servidor ou abra a versão web.")
-    script = Path(__file__).parent / "vendor/stockfish/stockfish-19-lite-single.js"
-    limit = chess.engine.Limit(depth=SEARCH_DEPTH)
-    with chess.engine.SimpleEngine.popen_uci([node, str(script)]) as engine:
-        engine.configure({"UCI_ShowWDL": True})
-        lines = engine.analyse(board, limit, multipv=2)
-        played = next((line for line in lines if line["pv"][0] == move), None)
-        if played is None:
-            played = engine.analyse(board, limit, root_moves=[move])
-
-    # UCI engines can report a small contempt/draw score even for a position
-    # where the rules have already ended the game.
-    for line in [*lines, played]:
-        child = board.copy(stack=True)
-        child.push(line["pv"][0])
-        outcome = child.outcome()
-        if outcome and outcome.winner is None:
-            line["score"] = chess.engine.PovScore(chess.engine.Cp(0), board.turn)
-            line["wdl"] = chess.engine.PovWdl(chess.engine.Wdl(0, 1000, 0), board.turn)
-
-    def expectation(line):
-        return line["wdl"].pov(board.turn).expectation()
-
-    best_move = lines[0]["pv"][0]
-    before, after = expectation(lines[0]), expectation(played)
-    loss = max(0, before-after)
     position = board.copy(stack=False)
     victim = position.piece_type_at(move.to_square) or (chess.PAWN if board.is_en_passant(move) else 0)
     piece = position.piece_type_at(move.from_square)
@@ -125,17 +166,28 @@ def review(board, move):
     offered = piece in (chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN) and any(
         reply.to_square == move.to_square and VALUE[piece]-VALUE[victim]-VALUE[position.piece_type_at(reply.from_square)] >= 150
         for reply in position.generate_legal_captures())
+    script = Path(__file__).parent / "vendor/stockfish/stockfish-19-lite-single.js"
+    with chess.engine.SimpleEngine.popen_uci([node, str(script)]) as engine:
+        best, played, runner_up = _search(engine, board, move, offered)
+
+    best_move = best["pv"][0]
+    best_score, score = (line["score"].pov(board.turn) for line in (best, played))
+    before, after = expectation(best_score), expectation(score)
+    loss = max(0, before-after)
+    mate_event = _mate_event(best_score.mate(), score.mate())
     perspective = 1 if board.turn else -1
     vector = [perspective*v/100 for v in components(position)]
-    score = played["score"].pov(board.turn)
     display = score.score()/100 if not score.is_mate() else (
         f"Mate em {score.mate()}" if score.mate() > 0 else f"Sofre mate em {abs(score.mate())}")
     forced = board.legal_moves.count() == 1
-    runner_up = expectation(lines[1]) if len(lines)>1 else before
-    label = classify(loss, move==best_move, before, runner_up,
+    label = classify(loss, move == best_move, before, runner_up if runner_up is not None else before,
                      forced=forced, sacrifice=offered, mate=score.mate())
+    if mate_event == "delayed" and label == "Excelente":
+        label = "Bom"
     key = opening_key(position)
-    return {"loss": loss, "book": key in BOOK, "opening": BOOK.get(key), "forced": forced,
+    result = {"loss": loss, "book": key in BOOK, "opening": BOOK.get(key), "forced": forced,
+            "depth": min(best["depth"], played["depth"]), "mateEvent": mate_event,
+            "priorWhiteMate": perspective*best_score.mate() if best_score.is_mate() else None,
             "priorWhiteExpectation": before if board.turn else 1-before,
             "whiteExpectation": after if board.turn else 1-after,
             "checkmate": position.is_checkmate(),
@@ -143,3 +195,4 @@ def review(board, move):
             "vector": vector, "label": label, "played": board.san(move), "playedUci": move.uci(),
             "best": board.san(best_move), "bestUci": best_move.uci(), "score": display,
             "reply": position.san(played["pv"][1]) if len(played["pv"])>1 else None}
+    return apply_tablebase(result, board, move)

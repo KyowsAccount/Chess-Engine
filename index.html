@@ -230,11 +230,11 @@ const explanations={
  'Brilhante':{icon:'!!',color:'#84e0d9',phrase:'foi um lance brilhante',detail:'O sacrifício de material mantém a posição competitiva.',marker:'best'},
  'Ótimo':{icon:'!',color:'#9ccbf2',phrase:'foi um ótimo lance',detail:'Este foi o único lance a manter uma avaliação próxima da melhor linha.',marker:'best'},
  'Melhor':{icon:'★',color:'#a8ce76',phrase:'foi o melhor lance',detail:'O motor escolheu esta jogada como a melhor continuação.',marker:'best'},
- 'Excelente':{icon:'✓',color:'#b4ce8a',phrase:'foi um lance excelente',detail:'A jogada preservou quase todos os pontos esperados da posição.'},
- 'Bom':{icon:'•',color:'#c9c1ac',phrase:'foi um bom lance',detail:'A diferença em pontos esperados ficou pequena.'},
- 'Imprecisão':{icon:'?!',color:'#f1cc74',phrase:'foi uma imprecisão',detail:'A melhor alternativa teria preservado mais pontos esperados.',marker:'loss'},
- 'Erro':{icon:'?',color:'#ffb088',phrase:'foi um erro',detail:'A jogada cedeu uma parte importante dos pontos esperados.',marker:'loss'},
- 'Capivarada':{icon:'??',color:'#ff9788',phrase:'foi uma capivarada',detail:'A jogada causou uma queda grande nos pontos esperados.',marker:'loss'}
+ 'Excelente':{icon:'✓',color:'#b4ce8a',phrase:'foi um lance excelente',detail:'A jogada preservou quase toda a avaliação da melhor linha.'},
+ 'Bom':{icon:'•',color:'#c9c1ac',phrase:'foi um bom lance',detail:'A posição ficou próxima da melhor continuação.'},
+ 'Imprecisão':{icon:'?!',color:'#f1cc74',phrase:'foi uma imprecisão',detail:'A melhor alternativa teria preservado melhor a posição.',marker:'loss'},
+ 'Erro':{icon:'?',color:'#ffb088',phrase:'foi um erro',detail:'A jogada piorou a avaliação de quem jogou.',marker:'loss'},
+ 'Capivarada':{icon:'??',color:'#ff9788',phrase:'foi uma capivarada',detail:'A jogada causou uma queda grande na avaliação.',marker:'loss'}
 };
 const percent=new Intl.NumberFormat('pt-BR',{style:'percent',maximumFractionDigits:0});
 const evaluation=new Intl.NumberFormat('pt-BR',{maximumFractionDigits:2,signDisplay:'exceptZero'});
@@ -246,13 +246,13 @@ function mateText(mate,checkmate=false){
 }
 function setEvaluation(review,before=false){
  const chance=before?review?.priorWhiteExpectation:review?.whiteExpectation;
- const mate=before?null:review?.whiteMate;
+ const mate=before?review?.priorWhiteMate:review?.whiteMate;
  const bar=el('evalBar'), fill=el('evalFill'), value=el('evalValue');
  fill.style.height=(measured(chance)?100*chance:50)+'%';
  bar.dataset.side=(mate?mate>0:!measured(chance)||chance>=.5)?'white':'black';
- value.textContent=mate?(review.checkmate?'#':'M'+Math.abs(mate)):measured(chance)?percent.format(Math.max(chance,1-chance)):'';
- bar.setAttribute('aria-label',mate?mateText(mate,review.checkmate):measured(chance)
-   ?'Pontos esperados: brancas '+percent.format(chance)+', pretas '+percent.format(1-chance)
+ value.textContent=mate?(review.checkmate&&!before?'#':'M'+Math.abs(mate)):measured(chance)?percent.format(Math.max(chance,1-chance)):'';
+ bar.setAttribute('aria-label',mate?mateText(mate,review.checkmate&&!before):measured(chance)
+   ?'Índice de vantagem: brancas '+percent.format(chance)+', pretas '+percent.format(1-chance)
    :'Avaliação indisponível');
 }
 function gradeIcon(grade,cssClass){
@@ -287,7 +287,14 @@ function result(r){
  const grade=explanations[r?.label],lance=turn?turnLabel(turn):r.played;
  const title=add('h2',grade?lance+' '+grade.phrase+'.':'Lance '+lance,'review-title');
  if(grade) title.prepend(gradeIcon(grade,'review-icon'));
- if(grade) add('p',grade.detail);
+ if(grade){
+   const mateNotes={
+     delayed:'Havia um mate mais rápido. O lance ainda força a vitória.',
+     lost:'A melhor linha forçava mate. Na continuação jogada, o motor já não demonstrou esse mate.',
+     allowed:'Este lance permitiu um mate forçado ao adversário.'
+   };
+   add('p',mateNotes[r.mateEvent]||grade.detail);
+ }
  const opening=r?.opening||turn?.opening;
  if(opening||r?.book) add('p',[opening,r?.book?'Lance de livro':null].filter(Boolean).join(' · '),'review-context');
  if(r?.forced) add('p','Era o único lance legal.','review-context');
@@ -297,8 +304,12 @@ function result(r){
  }
  if(r.best) add('p','Melhor lance na posição anterior: '+r.best);
  if(r.reply) add('p','Melhor resposta após o lance: '+r.reply);
+ if(r.tablebase){
+   const outcome=r.whiteExpectation===0.5?'empate':r.whiteExpectation===1?'vitória das brancas':'vitória das pretas';
+   add('p','Syzygy confirma '+outcome+' com jogo perfeito.');
+ }
  if(r.whiteMate) add('p',mateText(r.whiteMate,r.checkmate)+'.');
- else if(measured(r.score)) add('p','Avaliação para quem jogou: '+evaluation.format(r.score)+' peões.');
+ else if(!r.tablebase&&measured(r.score)) add('p','Avaliação para quem jogou: '+evaluation.format(r.score)+' peões.');
  if(measured(r.loss)&&r.loss>0){
    const drop=new Intl.NumberFormat('pt-BR',{maximumFractionDigits:1}).format(r.loss*100);
    add('p','Este lance perdeu '+drop+' pontos percentuais em relação a '+r.best+'.');
@@ -307,7 +318,7 @@ function result(r){
    const names=['Material','Domínio central','Ataque','Defesa'];
    add('small','Posição de quem jogou · '+r.vector.map((v,i)=>names[i]+' '+evaluation.format(v)).join(' · '));
  }
- add('small','Stockfish 19 Lite · profundidade 24','result-engine');
+ add('small','Stockfish 19 Lite · profundidade '+r.depth,'result-engine');
  if(moveSquares(r.bestUci).length){
    const button=document.createElement('button');
    button.className='secondary';
@@ -340,10 +351,11 @@ const chartInset=9;
 function positionText(index){
  const review=reviews[index];
  const label=index<0?'Posição inicial':turnLabel(game.turns[index]);
+ const mate=index<0?reviews[0]?.priorWhiteMate:review?.whiteMate;
  const chance=index<0?reviews[0]?.priorWhiteExpectation:review?.whiteExpectation;
  const delta=review?Math.round(100*(chance-review.priorWhiteExpectation)):0;
  const change=delta?' · '+(delta>0?'+':'')+delta+' p.p. para as brancas':'';
- return label+(review?.whiteMate?' · '+mateText(review.whiteMate,review.checkmate):measured(chance)?' · Brancas '+percent.format(chance)+change:'');
+ return label+(mate?' · '+mateText(mate,review?.checkmate):measured(chance)?' · Brancas '+percent.format(chance)+change:'');
 }
 function renderChart(){
  if(!game||mode!=='game') return;
@@ -527,7 +539,7 @@ async function analyzeTurns(g,id){
  for(let i=reviews.length;i<g.turns.length;i++){
    const t=g.turns[i];
    if(id!==job)return;
-   msg('Profundidade 24 · analisando '+(i+1)+' de '+g.turns.length+'…');
+   msg('Analisando lance '+(i+1)+' de '+g.turns.length+'…');
    const r=await api('/review',{fen:g.start,history:g.turns.slice(0,i).map(m=>m.uci),uci:t.uci});
    if(id!==job)return;
    reviews[i]=r;

@@ -6,6 +6,7 @@ function embeddedUrl(id,type) {
 const stockfishUrl=embeddedUrl('sf-loader','text/javascript')+'#'+encodeURIComponent(embeddedUrl('sf-wasm','application/wasm'));
 let engine, sequence=0;
 const pending=new Map();
+const reviewedMoves=new Map();
 function cancelReview() {
   if(engine) engine.terminate();
   engine=null;
@@ -288,9 +289,17 @@ async function diagram(data) {
 async function api(path,data) {
   if(path==='/diagram') return diagram(data);
   if(path==='/game'&&data.url) data={pgn:await publicPgn(data.url)};
-  return new Promise((resolve,reject)=>{
+  // The complete history distinguishes repetitions and fifty-move claims.
+  const key=path==='/review'?JSON.stringify([data.fen,data.history,data.uci]):null;
+  if(key && reviewedMoves.has(key)) return reviewedMoves.get(key);
+  const result=await new Promise((resolve,reject)=>{
     const id=++sequence;
     pending.set(id,{resolve,reject});
     getEngine().postMessage({id,path,data,stockfishUrl});
   });
+  if(key){
+    if(reviewedMoves.size>=512) reviewedMoves.delete(reviewedMoves.keys().next().value);
+    reviewedMoves.set(key,result);
+  }
+  return result;
 }

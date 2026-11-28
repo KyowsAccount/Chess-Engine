@@ -16,7 +16,7 @@ rules = "/*\n" + (library / "LICENSE").read_text() + "\n*/\n" + rules
 samples = {key: base64.b64encode((arr.transpose(1, 2, 0)*255).round().astype("uint8").tobytes()).decode()
            for key, arr in templates().items()}
 book = (root / "openings.json").read_text()
-worker = (root / "web/stockfish-uci.js").read_text() + "\n" + rules + "\nconst openingBook = " + book + ";\n" + "\n" + (root / "web/analysis.js").read_text()
+worker = (root / "web/tablebase.js").read_text() + "\n" + (root / "web/stockfish-uci.js").read_text() + "\n" + rules + "\nconst openingBook = " + book + ";\n" + "\n" + (root / "web/analysis.js").read_text()
 assets = f'<script id="analysis-code" type="text/plain">{worker}</script>\n'
 assets += f'<script id="piece-samples" type="application/json">{json.dumps(samples)}</script>\n'
 vendor = root / "vendor/stockfish"

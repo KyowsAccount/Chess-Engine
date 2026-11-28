@@ -66,47 +66,95 @@ function label(loss,isBest,before,runnerUp,forced,sacrifice,mateDistance) {
        ((runnerUp<=0.25 && before>0.25) || (runnerUp<=0.55 && before>=0.80))) return 'Ótimo';
     return 'Melhor';
   }
-  for(const [limit,grade] of [[0.02,'Excelente'],[0.05,'Bom'],[0.10,'Imprecisão'],[0.20,'Erro']]) {
+  for(const [limit,grade] of [[0.02,'Excelente'],[0.05,'Bom'],[0.10,'Imprecisão'],[0.15,'Erro']]) {
     if(loss<=limit+1e-9) return grade;
   }
   return 'Capivarada';
 }
 function openingKey(fen) {return fen.split(' ').slice(0,4).join(' ')}
-async function reviewMove(pos,uci,position,url) {
-  const legal=pos.moves({verbose:true});
-  const played=legal.find(m=>m.lan===uci);
-  if(!played) throw Error('Lance ilegal.');
-  await initialize(url);
-  const lines=await analyseUci(position);
-  const best=lines[0];
-  const bestUci=best.pv[0];
-  const bestMove=legal.find(m=>m.lan===bestUci);
-  if(!bestMove) throw Error('O Stockfish indicou um lance inválido.');
-  const actual=lines.find(line=>line.pv[0]===uci)||(await analyseUci(position,uci))[0];
-  for(const line of new Set([...lines,actual])) {
+async function searchPosition(pos,position,depth,moves){
+  const lines=await analyseUci(position,depth,moves);
+  for(const line of lines) {
     pos.move(line.pv[0]);
     if(pos.isStalemate() || pos.isInsufficientMaterial() || (!pos.isCheckmate() && (pos._halfMoves>=150 || pos._getPositionCount(pos._hash)>=5))) {
       line.expectation=0.5;line.score=0;line.mateDistance=null;
     }
     pos.undo();
   }
+  return lines;
+}
+async function reviewMove(pos,uci,position,url) {
+  const legal=pos.moves({verbose:true});
+  const played=legal.find(m=>m.lan===uci);
+  if(!played) throw Error('Lance ilegal.');
+  await initialize(url);
+  pos.move(uci);
+  const captures=pos.moves({verbose:true});
+  const sacrifice=['n','b','r','q'].includes(played.piece) && captures.some(m=>
+    m.to===played.to && m.captured && values[played.piece]-(values[played.captured]||0)-values[m.piece]>=150);
+  pos.undo();
+  let previous,lines,actual,runnerUp;
+  for(const depth of [16,20,24]){
+    if(depth===20 && !previous) continue;
+    lines=await searchPosition(pos,position,depth);
+    actual=lines.find(line=>line.pv[0]===uci);
+    const top=lines[0], second=lines[1];
+    const quiet=!sacrifice && actual && second && lines.every(line=>line.mateDistance===null && line.depth>=depth)
+      && top.expectation>=0.35 && top.expectation<=0.65 && top.expectation-actual.expectation<=0.012 && Math.abs(top.expectation-second.expectation)<0.10;
+    if(depth===20 && quiet && previous===top.pv[0]) break;
+    previous=quiet?top.pv[0]:null;
+  }
+  runnerUp=lines[1]?.expectation;
+  if(!actual){
+    const original=lines;
+    lines=await searchPosition(pos,position,24,[original[0].pv[0],uci]);
+    actual=lines.find(line=>line.pv[0]===uci);
+    if(!actual||lines.length!==2) throw Error('O motor não confirmou as duas alternativas.');
+    runnerUp=Math.max(runnerUp??0,lines[1].expectation);
+  }
+  const best=lines[0],bestUci=best.pv[0],bestMove=legal.find(m=>m.lan===bestUci);
+  if(!bestMove) throw Error('O Stockfish indicou um lance inválido.');
   const perspective=pos.turn()==='w'?1:-1;
   const before=best.expectation, after=actual.expectation, loss=Math.max(0,before-after);
   pos.move(uci);
   const key=openingKey(pos.fen());
   const vector=components(pos).map(v=>v*perspective/100);
   const replies=pos.moves({verbose:true});
-  const sacrifice=['n','b','r','q'].includes(played.piece) && replies.some(m=>
-    m.to===played.to && m.captured && values[played.piece]-(values[played.captured]||0)-values[m.piece]>=150);
   const reply=replies.find(m=>m.lan===actual.pv[1])?.san;
   const forced=legal.length===1;
-  const grade=label(loss,uci===bestUci,before,lines[1]?.expectation??before,forced,sacrifice,actual.mateDistance);
+  const bestMate=best.mateDistance,playedMate=actual.mateDistance;
+  let mateEvent=null;
+  if(bestMate>0 && playedMate>bestMate) mateEvent='delayed';
+  else if(playedMate<0 && !(bestMate<0)) mateEvent='allowed';
+  else if(bestMate>0 && !(playedMate>0)) mateEvent='lost';
+  let grade=label(loss,uci===bestUci,before,runnerUp??before,forced,sacrifice,playedMate);
+  if(mateEvent==='delayed' && grade==='Excelente') grade='Bom';
   return {vector,playedUci:uci,played:played.san,bestUci,best:bestMove.san,reply,score:actual.score,label:grade,
+    mateEvent,depth:Math.min(best.depth,actual.depth),priorWhiteMate:bestMate===null?null:perspective*bestMate,
     loss,forced,book:Object.hasOwn(openingBook,key),opening:openingBook[key]||null,
     priorWhiteExpectation:perspective===1?before:1-before,whiteExpectation:perspective===1?after:1-after,
     checkmate:pos.isCheckmate(),whiteMate:actual.mateDistance===null?null:
       perspective*(actual.mateDistance>0?Math.max(1,actual.mateDistance-1):actual.mateDistance)};
 
+}
+function applyTablebase(review,proof,color){
+  if(!proof) return review;
+  const before=proof.expectation,after=proof.played.expectation;
+  const best=proof.moves.find(m=>m.uci===review.bestUci && m.expectation===before)||proof.best;
+  const replaced=best.uci!==review.bestUci;
+  if(before>after) review.label='Capivarada';
+  else if(review.playedUci!==best.uci) review.label='Excelente';
+  else if(replaced || !['Brilhante','Ótimo','Melhor'].includes(review.label)) review.label='Melhor';
+  else if(review.label==='Ótimo' && proof.moves.filter(m=>m.expectation===before).length>1) review.label='Melhor';
+  for(const [field,expectation] of [['priorWhiteMate',before],['whiteMate',after]]){
+    const mate=review[field];
+    if(mate && (expectation!==Number((mate>0)===(color==='w')) || (field==='priorWhiteMate'&&replaced))){
+      review[field]=null;review.mateEvent=null;
+    }
+  }
+  if(review.mateEvent==='delayed'&&review.label==='Excelente') review.label='Bom';
+  return Object.assign(review,{tablebase:true,best:best.san,bestUci:best.uci,loss:before-after,
+    priorWhiteExpectation:color==='w'?before:1-before,whiteExpectation:color==='w'?after:1-after});
 }
 async function handle({id,path,data,stockfishUrl}){
   try {
@@ -135,7 +183,9 @@ async function handle({id,path,data,stockfishUrl}){
         uci=move.lan;
       }
       const position='fen '+new Chess(data.fen).fen()+(history.length?' moves '+history.join(' '):'');
-      result=await reviewMove(pos,uci,position,stockfishUrl);
+      const color=pos.turn();
+      const [proof,review]=await Promise.all([probeTablebase(pos,uci),reviewMove(pos,uci,position,stockfishUrl)]);
+      result=applyTablebase(review,proof,color);
     }
     postMessage({id,result});
   } catch(error) {postMessage({id,error:error.message})}

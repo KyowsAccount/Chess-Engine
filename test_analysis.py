@@ -4,11 +4,14 @@ from unittest.mock import patch
 
 import cairosvg
 import chess
+import chess.engine
 import chess.svg
 from PIL import Image
 
 from app import load_game, photo_move
-from engine import BOOK, SEARCH_DEPTH, classify, components, opening_key, review
+from endgame_review import apply_tablebase
+from tablebase import probe_tablebase
+from engine import BOOK, SEARCH_DEPTH, classify, components, expectation, opening_key, review
 from vision import read_diagram
 
 
@@ -18,14 +21,100 @@ class AnalysisTests(unittest.TestCase):
         override = patch("engine.SEARCH_DEPTH", 12)
         override.start()
         self.addCleanup(override.stop)
+        offline = patch("tablebase._fetch", return_value=None)
+        offline.start()
+        self.addCleanup(offline.stop)
+
+    def test_tablebase_corrects_recommendation_and_mate_perspective(self):
+        board = chess.Board("8/8/8/8/8/5kq1/8/7K b - - 0 41")
+        played = board.parse_san("Qg2#")
+        best = {"uci": played.uci(), "san": "Qg2#", "expectation": 1}
+        proof = {"expectation": 1, "best": best, "played": best, "moves": [best]}
+        review_data = {"bestUci": "g3f2", "label": "Erro", "priorWhiteMate": 3,
+                       "whiteMate": -1, "mateEvent": "allowed"}
+        with patch("endgame_review.probe_tablebase", return_value=proof):
+            result = apply_tablebase(review_data, board, played)
+        self.assertEqual((result["best"], result["label"], result["whiteExpectation"]), ("Qg2#", "Melhor", 0))
+        self.assertIsNone(result["priorWhiteMate"])
+        self.assertIsNone(result["mateEvent"])
+        self.assertEqual(result["whiteMate"], -1)
+
+    def test_tablebase_interprets_child_from_opponents_perspective(self):
+        board = chess.Board("8/8/8/8/8/5kq1/8/7K b - - 0 41")
+        played = board.parse_san("Qg2#")
+        moves = [{"uci": m.uci(), "category": "loss" if m == played else "draw"}
+                 for m in board.legal_moves]
+        with patch("tablebase._fetch", return_value={"category": "win", "moves": moves}):
+            result = probe_tablebase(board, played)
+        self.assertEqual((result["expectation"], result["played"]["wdl"]), (1, 2))
+        self.assertEqual(result["best"]["uci"], played.uci())
+        with patch("tablebase._fetch", return_value={"category": "win", "moves": []}):
+            self.assertIsNone(probe_tablebase(board, played))
 
     def test_production_depth_and_annotation_thresholds(self):
         self.assertGreaterEqual(SEARCH_DEPTH, 24)
         for loss, label in ((.02,"Excelente"),(.05,"Bom"),(.10,"Imprecisão"),
-                            (.20,"Erro"),(.201,"Capivarada")):
+                            (.15,"Erro"),(.151,"Capivarada")):
             self.assertEqual(classify(loss, False, .80, .50), label)
         self.assertEqual(classify(0,True,.98,.97), "Melhor")
         self.assertEqual(classify(0,True,.86,.50), "Ótimo")
+
+    def test_expected_points_calibration(self):
+        self.assertAlmostEqual(expectation(chess.engine.Cp(100)), .5910259)
+        self.assertEqual(expectation(chess.engine.Cp(0)), .5)
+        self.assertAlmostEqual(expectation(chess.engine.Cp(-100)), 1-expectation(chess.engine.Cp(100)))
+        self.assertEqual(expectation(chess.engine.Mate(2)), 1)
+        self.assertEqual(expectation(chess.engine.Mate(-2)), 0)
+
+    @staticmethod
+    def variations(board, depth, *moves):
+        return [{"depth": depth, "pv": [chess.Move.from_uci(uci)],
+                 "score": chess.engine.PovScore(score, board.turn)} for uci, score in moves]
+
+    def test_stable_close_search_stops_at_twenty(self):
+        board = chess.Board()
+        board.push_san("e4")
+        stages = [self.variations(board, depth, ("e7e5", chess.engine.Cp(cp)), ("d7d5", chess.engine.Cp(cp-2)))
+                  for depth, cp in ((16, 20), (20, 25))]
+        with patch("engine.SEARCH_DEPTH", 24), patch("chess.engine.SimpleEngine.popen_uci") as start:
+            analyse = start.return_value.__enter__.return_value.analyse
+            analyse.side_effect = stages
+            result = review(board, chess.Move.from_uci("d7d5"))
+        self.assertEqual([call.args[1].depth for call in analyse.call_args_list], [16, 20])
+        self.assertEqual((result["depth"], result["bestUci"], result["label"]), (20, "e7e5", "Excelente"))
+        self.assertAlmostEqual(result["whiteExpectation"], expectation(chess.engine.Cp(-23)))
+        self.assertAlmostEqual(result["priorWhiteExpectation"], expectation(chess.engine.Cp(-25)))
+
+    def test_unstable_search_uses_same_restricted_run_for_both_scores(self):
+        board = chess.Board()
+        stages = [self.variations(board, depth, ("e2e4", chess.engine.Cp(40)), ("d2d4", chess.engine.Cp(29)))
+                  for depth in (16, 24)]
+        stages.append(self.variations(board, 24, ("g2g3", chess.engine.Cp(35)), ("e2e4", chess.engine.Cp(33))))
+        with patch("engine.SEARCH_DEPTH", 24), patch("chess.engine.SimpleEngine.popen_uci") as start:
+            analyse = start.return_value.__enter__.return_value.analyse
+            analyse.side_effect = stages
+            result = review(board, chess.Move.from_uci("g2g3"))
+        self.assertEqual([call.args[1].depth for call in analyse.call_args_list], [16, 24, 24])
+        self.assertEqual(analyse.call_args.kwargs, {
+            "multipv": 2, "root_moves": [chess.Move.from_uci("e2e4"), chess.Move.from_uci("g2g3")],
+        })
+        self.assertEqual((result["depth"], result["bestUci"], result["label"]), (24, "g2g3", "Melhor"))
+        self.assertEqual(result["loss"], 0)
+        self.assertEqual(result["priorWhiteExpectation"], result["whiteExpectation"])
+
+    def test_mate_events_preserve_expected_points(self):
+        board = chess.Board()
+        for score, event, label, white_mate in [
+            (chess.engine.Mate(4), "delayed", "Bom", 3),
+            (chess.engine.Cp(1200), "lost", "Excelente", None),
+            (chess.engine.Mate(-2), "allowed", "Capivarada", -2),
+        ]:
+            with self.subTest(event=event), patch("chess.engine.SimpleEngine.popen_uci") as start:
+                analyse = start.return_value.__enter__.return_value.analyse
+                analyse.return_value = self.variations(board, 12, ("e2e4", chess.engine.Mate(2)), ("d2d4", score))
+                result = review(board, chess.Move.from_uci("d2d4"))
+                self.assertEqual((result["mateEvent"], result["label"]), (event, label))
+                self.assertEqual((result["priorWhiteMate"], result["whiteMate"]), (2, white_mate))
 
     def test_opening_transposition(self):
         for line in ("d4 d5 c4 e6 Nc3 Nf6", "c4 e6 Nc3 d5 d4 Nf6"):

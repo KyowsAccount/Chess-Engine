@@ -34,26 +34,43 @@ function initialize(url) {
     }
   };
   ready=command(['uci'],line=>line==='uciok'?true:undefined)
-    .then(()=>command(['setoption name UCI_ShowWDL value true','isready'],line=>line==='readyok'?true:undefined));
+    .then(()=>command(['isready'],line=>line==='readyok'?true:undefined));
   return ready;
 }
-async function analyseUci(position, onlyMove) {
+// WinPercent curve used by Lichess, with scores relative to the side to move.
+function advantage(cp) {
+  return 1/(1+Math.exp(-0.00368208*cp));
+}
+async function analyseUci(position, depth, moves=[]) {
   const lines=new Map();
+  let bestMove;
   await command([
-    'setoption name MultiPV value '+(onlyMove?1:2),
+    'setoption name MultiPV value 2',
     'position '+position,
-    'go depth 24'+(onlyMove?' searchmoves '+onlyMove:'')
+    'go depth '+depth+(moves.length?' searchmoves '+moves.join(' '):'')
   ],line=>{
-    if(line.startsWith('bestmove ')) return true;
+    if(line.startsWith('bestmove ')){
+      bestMove=line.split(/\s+/)[1];
+      return true;
+    }
     const score=/\bscore (cp|mate) (-?\d+)\b/.exec(line);
     const pv=/\bpv (.+)$/.exec(line);
-    const wdl=/\bwdl (\d+) (\d+) (\d+)\b/.exec(line);
-    if(!wdl || !score || !pv || /\b(lowerbound|upperbound)\b/.test(line)) return;
+    const reached=/\bdepth (\d+)\b/.exec(line);
+    if(!score||!pv||!reached||/\b(lowerbound|upperbound)\b/.test(line)) return;
     const index=Number(/\bmultipv (\d+)/.exec(line)?.[1]||1);
     const n=Number(score[2]), isMate=score[1]==='mate';
-    lines.set(index,{expectation:(Number(wdl[1])+Number(wdl[2])/2)/1000,mateDistance:isMate?n:null,
-      score:isMate?(n>0?'Mate em ':'Sofre mate em ')+Math.abs(n):n/100,pv:pv[1].trim().split(/\s+/)});
+    const lineDepth=Number(reached[1]);
+    if(!lines.has(lineDepth)) lines.set(lineDepth,new Map());
+    lines.get(lineDepth).set(index,{
+      depth:lineDepth, expectation:isMate?Number(n>0):advantage(n),mateDistance:isMate?n:null,
+      score:isMate?(n>0?'Mate em ':'Sofre mate em ')+Math.abs(n):n/100,pv:pv[1].trim().split(/\s+/)
+    });
   });
-  if(!lines.has(1)) throw Error('O Stockfish não devolveu uma linha válida para a posição.');
-  return [lines.get(1),lines.get(2)].filter(Boolean);
+  for(const reached of [...lines.keys()].sort((a,b)=>b-a)){
+    const batch=lines.get(reached);
+    if(batch.get(1)?.pv[0]===bestMove && (batch.has(2)||![...lines.values()].some(row=>row.has(2)))){
+      return [...batch.values()].sort((a,b)=>Number(b.pv[0]===bestMove)-Number(a.pv[0]===bestMove));
+    }
+  }
+  throw Error('A busca terminou sem variantes comparáveis. Tente analisar novamente.');
 }

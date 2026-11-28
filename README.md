@@ -27,26 +27,30 @@ O reconhecimento usa modelos de peças bidimensionais e funciona melhor com diag
 
 ### Como o motor avalia um lance
 
-O Stockfish 19 Lite roda em WebAssembly com uma thread. A busca usa profundidade 24, contando meios-lances a partir da posição analisada. Funciona também em partidas curtas. O motor compara duas linhas principais. Se o lance jogado estiver fora das duas, o site faz uma busca dedicada a ele na mesma profundidade. Partidas longas podem demorar vários minutos, e a tabela pode ser usada enquanto as avaliações chegam.
+O Stockfish 19 Lite compara duas variantes em WebAssembly. Nas profundidades 16 e 20, a revisão verifica se o melhor lance continua o mesmo e se a jogada está entre as duas primeiras. Em posições com índice entre 35% e 65%, ela pode terminar em 20 quando a perda é de até 1,2 ponto percentual e a diferença entre as duas opções fica abaixo de 10 pontos nas duas buscas. Sacrifícios detectados, linhas de mate e posições que falham nesses critérios seguem até 24. Quando o lance fica fora das duas variantes finais, o motor coloca o favorito e o lance jogado na mesma busca para compará-los diretamente.
 
-A vantagem vem da previsão de vitórias, empates e derrotas do Stockfish (WDL). Um ponto por vitória e meio ponto por empate dão a pontuação esperada de cada lado. Assim, 50% na barra pode representar uma posição com grande chance de empate. O gráfico acompanha as brancas e mostra a distância até o mate quando o motor encontra uma sequência forçada. A distância conta os lances do lado vencedor a partir da posição exibida.
+Ao reabrir uma partida na mesma aba, o site reutiliza até 512 avaliações concluídas com o mesmo histórico de lances.
 
-A classificação usa a diferença entre a pontuação esperada do melhor lance e a do lance jogado, da perspectiva de quem joga.
+A barra e o gráfico usam o índice do Lichess para converter a avaliação do Stockfish em uma escala de 0 a 100. Uma avaliação de zero vale 50%. A curva leva em conta que perder um peão em uma posição equilibrada costuma importar mais do que perder um peão com uma dama de vantagem. O índice estima a vantagem prática da posição. A classificação mede a diferença entre os índices do melhor lance e da jogada, do ponto de vista do jogador.
+
+Quando restam até sete peças, o site pode consultar a posição em FEN no serviço Syzygy do Lichess. Para posições elegíveis, a base confirma vitória, empate ou derrota com jogo perfeito e compara o resultado das alternativas. Se o serviço estiver indisponível, o Stockfish conclui a revisão localmente. A posição consultada não inclui o PGN nem os nomes dos jogadores. [Base de finais](https://github.com/lichess-org/lila-tablebase)
 
 | Rótulo | Critério do site |
 | --- | --- |
-| Brilhante | Primeira escolha do motor com oferta de material por uma peça de menor valor. O lance mantém pelo menos 48% dos pontos esperados, existe outra jogada legal e a segunda linha fica abaixo de 90%. |
+| Brilhante | Primeira escolha do motor com oferta de material por uma peça de menor valor. O lance mantém pelo menos 48% no índice, existe outra jogada legal e a segunda linha fica abaixo de 90%. |
 | Ótimo | Primeira escolha em uma posição crítica. A segunda opção perde pelo menos 18 pontos percentuais e muda o prognóstico de derrota ou de vitória. |
 | Melhor | Demais primeiras escolhas do Stockfish. |
 | Excelente | Perda de até 2 pontos percentuais. |
-| Bom | Perda acima de 2 e até 5 pontos. |
+| Bom | Perda acima de 2 e até 5 pontos, ou continuação que preserva um mate forçado em mais lances. |
 | Imprecisão | Perda acima de 5 e até 10 pontos. |
-| Erro | Perda acima de 10 e até 20 pontos. |
-| Capivarada | Perda acima de 20 pontos. |
+| Erro | Perda acima de 10 e até 15 pontos. |
+| Capivarada | Perda acima de 15 pontos. |
+
+A revisão identifica mates adiados, sequências de mate perdidas e mates permitidos ao adversário. O gráfico mostra a distância calculada a partir da posição exibida.
 
 O Lichess mede a queda na chance de vitória e distingue imprecisões, erros e capivaradas. O Chess.com descreve uma classificação por pontos esperados e dá tratamento próprio a sacrifícios e lances críticos. Os limites acima são os usados por este projeto. Os sites podem discordar, inclusive na mesma posição. [Metodologia do Lichess](https://lichess.org/page/accuracy) · [Classificação no código do Lichess](https://github.com/lichess-org/lila/blob/d1b21d37a68ac425b376ebcf176e65170b3504d7/modules/tree/src/main/Advice.scala) · [Explicação do Chess.com](https://support.chess.com/en/articles/8572705-how-are-moves-classified-what-is-a-blunder-or-brilliant-etc)
 
-Material, domínio central, ataque e defesa descrevem a posição após o lance, da perspectiva de quem jogou. A avaliação, a barra e as linhas de jogo usam os resultados do Stockfish. O domínio conta uma vez cada casa ocupada que o adversário não ataca, com peso de 0,07 peão por casa e 0,14 em d4, e4, d5 e e5.
+Material, domínio central, ataque e defesa descrevem a posição após o lance, da perspectiva de quem jogou. O Stockfish fornece as variantes e a avaliação em peões. O domínio conta uma vez cada casa ocupada que o adversário não ataca, com peso de 0,07 peão por casa e 0,14 em d4, e4, d5 e e5.
 
 A identificação de livro usa posições e reconhece transposições. O site exibe o código ECO e o último nome de abertura identificado. As indicações de livro e de lance único podem acompanhar qualquer nota. A base de aberturas é distribuída em CC0. [Dados do Lichess](https://github.com/lichess-org/chess-openings/tree/48a8c0e733facfdc9a3723fe882e51ec28014074)
 
@@ -61,6 +65,8 @@ O site tenta importar o PGN diretamente. Quando o Chess.com restringe o acesso e
 Para ativar uma vez, [baixe a extensão](https://kyowsaccount.github.io/Chess-Engine/importar-chess.zip), extraia a pasta, abra `edge://extensions` ou `chrome://extensions`, ative **Modo de desenvolvedor** e selecione **Carregar sem compactação** na pasta que contém manifest.json. Recarregue o analisador e cole o link da partida. A integração da extensão funciona no endereço oficial do GitHub Pages.
 
 As peças angulares foram desenhadas para este projeto. O leitor de imagens também reconhece modelos de Colin M. L. Burnett (Cburnett), distribuídos com python-chess sob a licença CC BY-SA 3.0. [Licença dos modelos](https://creativecommons.org/licenses/by-sa/3.0/)
+
+Os tempos medidos por lance e as divergências encontradas estão no [comparativo com partidas reais](REVIEW-BENCHMARK.md).
 
 ## Testes
 
