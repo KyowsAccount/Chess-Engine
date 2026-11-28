@@ -93,7 +93,13 @@ const explanations={
  'Falta':'Deixou escapar uma oportunidade de mate ou uma vantagem clara.',
  'Capivarada':'A busca encontrou uma perda decisiva ou um mate evitável.'
 };
-function result(r){el('result').hidden=!r;if(r)el('result').textContent=r.label+' · '+r.played+'\nMelhor lance na posição anterior: '+r.best+'  ·  Avaliação após o lance: '+r.score+(typeof r.score==='number'?' peões':'')+' (para quem jogou).\n'+explanations[r.label]}
+function result(r){el('result').hidden=!r;if(r)el('result').textContent=r.label+' · '+r.played+'\nMelhor lance na posição anterior: '+r.best+'  ·  Avaliação após o lance: '+r.score+(typeof r.score==='number'?' peões':'')+' (para quem jogou).\n'+explanations[r.label];
+ if(r?.vector){
+   const names=['Material','Domínio central','Ataque','Defesa'];
+   const format=new Intl.NumberFormat('pt-BR',{maximumFractionDigits:2,signDisplay:'exceptZero'});
+   el('result').textContent+='\nPosição logo após o lance (em peões)\n'+r.vector.map((v,i)=>names[i]+' '+format.format(v)).join(' · ');
+ }
+}
 let moveButtons=[];
 function moveTable(turns){
  const table=document.createElement('table');

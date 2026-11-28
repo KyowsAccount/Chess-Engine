@@ -7,7 +7,7 @@ import chess.svg
 from PIL import Image
 
 from app import load_game, photo_move
-from engine import review
+from engine import components, review
 from vision import read_diagram
 
 
@@ -19,6 +19,20 @@ class AnalysisTests(unittest.TestCase):
         for turn, score, label in [(before, "Sofre mate em 1", "Capivarada"), (last, "Mate em 1", "Melhor")]:
             result = review(chess.Board(turn["fen"]), chess.Move.from_uci(turn["uci"]))
             self.assertEqual((result["score"], result["label"]), (score, label))
+
+    def test_signed_components(self):
+        self.assertEqual(components(chess.Board()), (0, 0, 0, 0))
+        board = chess.Board("4k3/8/8/3P4/8/8/8/4K3 w - - 0 1")
+        self.assertEqual(components(board)[0], 100)
+        self.assertEqual(components(board), tuple(-v for v in components(board.mirror())))
+
+    def test_legal_trap_accepting_the_queen_allows_mate(self):
+        board = chess.Board("rn1qkbnr/ppp2p1p/3p2p1/4p3/2B1P1b1/2N2N2/PPPP1PPP/R1BQK2R w KQkq - 0 5")
+        self.assertEqual(review(board, board.parse_san("Nxe5"))["best"], "Nxe5")
+        board.push_san("Nxe5")
+        response = review(board, board.parse_san("Bxd1"))
+        self.assertEqual(response["score"], "Sofre mate em 2")
+        self.assertNotEqual(response["best"], "Bxd1")
 
     def test_special_review_labels(self):
         cases = [

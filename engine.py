@@ -26,26 +26,55 @@ WHITE = tuple(map(square_bonuses, chess.SQUARES))
 BONUSES = (tuple(WHITE[chess.square_mirror(s)] for s in chess.SQUARES), WHITE)
 
 
-def evaluate(board):
+CENTER = chess.BB_D4 | chess.BB_E4 | chess.BB_D5 | chess.BB_E5
+
+
+def components(board):
+    """Signed white-minus-black contributions, calibrated in centipawns."""
+    material = center = attack = defense = 0
     phase = min(24, (board.knights | board.bishops).bit_count() + 2*board.rooks.bit_count() + 4*board.queens.bit_count())
-    totals = [0, 0]
     for color in chess.COLORS:
-        bonuses = BONUSES[color]
-        for piece in range(chess.PAWN, chess.KING):
-            squares = board.pieces_mask(piece, color)
-            totals[color] += VALUE[piece]*squares.bit_count() + sum(bonuses[s][piece] for s in chess.scan_forward(squares))
-        if board.pieces_mask(chess.BISHOP, color).bit_count() >= 2:
-            totals[color] += 30
-        pawns = board.pieces_mask(chess.PAWN, color)
+        sign = 1 if color else -1
+        allies = board.occupied_co[color]
+        enemies = board.occupied_co[not color]
+        king = board.king(not color)
+        ring = chess.BB_KING_ATTACKS[king]
+        covered = 0
+        for sq in chess.scan_forward(allies):
+            piece = board.piece_type_at(sq)
+            targets = board.attacks_mask(sq)
+            covered |= targets
+            center += sign * 9 * (targets & CENTER).bit_count()
+            attack += sign * 4 * (targets & ring).bit_count()
+            if piece != chess.KING:
+                material += sign * VALUE[piece]
+                center += sign * BONUSES[color][sq][piece]
+            else:
+                middle, end = BONUSES[color][sq][chess.KING:]
+                defense += sign * ((middle*phase + end*(24-phase))//24)
+            for target in chess.scan_forward(targets & enemies & ~board.kings):
+                margin = VALUE[board.piece_type_at(target)] - VALUE[piece]
+                attack += sign * (5 + min(28, max(0, margin)//16))
+        # Defenders that can recapture reduce the pressure on attacked pieces.
+        for sq in chess.scan_forward(covered & allies & ~board.kings):
+            if board.is_attacked_by(not color, sq):
+                defense += sign * min(32, VALUE[board.piece_type_at(sq)]//12)
+        center += sign * 14 * (allies & CENTER).bit_count()
+        if (board.bishops & allies).bit_count() >= 2:
+            attack += sign * 30
+        pawns = board.pawns & allies
         files = [(pawns & mask).bit_count() for mask in chess.BB_FILES]
         for file, count in enumerate(files):
             if count:
-                totals[color] -= 14 * (count - 1)
+                defense -= sign * 14 * (count - 1)
                 if not any(files[max(0, file-1):file] + files[file+1:file+2]):
-                    totals[color] -= 10 * count
-        middle, end = bonuses[board.king(color)][chess.KING:]
-        totals[color] += (middle*phase + end*(24-phase))//24
-    return totals[board.turn] - totals[not board.turn]
+                    defense -= sign * 10 * count
+    return material, center, attack, defense
+
+
+def evaluate(board):
+    score = sum(components(board))
+    return score if board.turn else -score
 
 
 def ordered(board, moves):
@@ -72,12 +101,15 @@ def search(board, depth, ply, alpha, beta):
     ):
         return 0
     best = -INFINITY
-    if depth <= 0 and (not checked or depth <= -2):
+    if depth <= 0 and (not checked or depth <= -4):
         best = evaluate(board)
-        if depth <= -2 or best >= beta:
+        if depth <= -4 or best >= beta:
             return best
         alpha = max(alpha, best)
         moves = list(board.generate_legal_captures())
+        if depth == 0:
+            moves.extend(m for m in board.generate_legal_moves()
+                         if not board.is_capture(m) and not m.promotion and board.gives_check(m))
         promotion_rank = chess.BB_RANK_7 if board.turn else chess.BB_RANK_2
         for move in board.generate_legal_moves(from_mask=board.pawns & promotion_rank):
             if move.promotion and not board.is_capture(move):
@@ -124,7 +156,7 @@ def classify(best, played, *, forced=False, book=False, unique=False, sacrifice=
     return "Capivarada"
 
 
-def review(board, move):
+def review(board, move, *, depth=3):
     if not board.is_valid() or not board.is_legal(move) or board.is_game_over():
         raise ValueError("A posição precisa admitir o lance indicado.")
     pos = board.copy()
@@ -141,7 +173,7 @@ def review(board, move):
             offered = any(reply.to_square == candidate.to_square and
                           VALUE[piece] - VALUE[victim] - VALUE[pos.piece_type_at(reply.from_square)] >= 150
                           for reply in pos.generate_legal_captures())
-        score = -search(pos, 2, 1, -INFINITY, min(INFINITY, -best + 150))
+        score = -search(pos, depth-1, 1, -INFINITY, min(INFINITY, -best + 150))
         pos.pop()
         if candidate == move:
             played = score
@@ -153,6 +185,12 @@ def review(board, move):
     if abs(played) > MATE-1000:
         distance = (MATE-abs(played)+1)//2
         display = f"Mate em {distance}" if played > 0 else f"Sofre mate em {distance}"
-    return {"label": classify(best, played, forced=not candidates,
-                              book=move.uci() in BOOK.get(" ".join(board.fen().split()[:3]), []),
-                              unique=played-alternative >= 150, sacrifice=offered), "played": pos.san(move), "best": pos.san(best_move), "score": display}
+    label = classify(best, played, forced=not candidates,
+                     book=move.uci() in BOOK.get(" ".join(board.fen().split()[:3]), []),
+                     unique=played-alternative >= 150, sacrifice=offered)
+    if label == "Capivarada" and depth == 3 and played != -MATE+2:
+        return review(board, move, depth=4)
+    pos.push(move)
+    perspective = 1 if board.turn else -1
+    vector = [perspective * v / 100 for v in components(pos)]
+    return {"vector": vector, "label": label, "played": board.san(move), "best": board.san(best_move), "score": display}
