@@ -103,7 +103,110 @@ summary {cursor:pointer;color:var(--text)}details,p {margin:12px 0}
 <label><input type="checkbox" id="flipped"> Pretas na parte de baixo das imagens</label><div id="uploads"></div><button id="read">Ler peças</button>
 <div id="verify" hidden><p>Confira a leitura no tabuleiro. Para corrigir uma casa, escolha a peça e clique nela.</p><div class="row"><select id="which" aria-label="Imagem para conferir"><option>Antes</option><option>Depois</option></select><select id="brush" aria-label="Peça para correção"></select></div><div class="row"><label>Lado a jogar <select id="side"><option value="w">Brancas</option><option value="b">Pretas</option></select></label><label>Roques <input id="castle" value="-" size="4"></label><label>Alvo en passant <input id="ep" value="-" size="3"></label></div><small>As imagens não registram o histórico. Informe os direitos disponíveis, por exemplo KQkq e e3, ou use o traço.</small><p><button id="verifyMove">Analisar lance confirmado</button></p></div></div>
 <p id="status" class="status" role="status"></p></section></div></main>
-<script id="analysis-code" type="text/plain">// This adapter runs in the chess-rules worker. Its caller serializes reviews.
+<script id="analysis-code" type="text/plain">// Optional Syzygy queries from the analysis worker.
+const syzygyEndpoint = 'https://tablebase.lichess.ovh/standard';
+const syzygyCategories = ['loss', 'blessed-loss', 'draw', 'cursed-win', 'win'];
+const syzygyCache = new Map();
+const syzygyCacheLimit = 256;
+const syzygyRetryDelay = 10000;
+let syzygyRetryAfter = 0;
+
+function syzygyRemember(fen, raw) {
+  syzygyCache.delete(fen);
+  syzygyCache.set(fen, raw);
+  if (syzygyCache.size > syzygyCacheLimit) {
+    syzygyCache.delete(syzygyCache.keys().next().value);
+  }
+}
+
+async function syzygyFetch(fen, timeoutMs) {
+  if (syzygyCache.has(fen)) return syzygyCache.get(fen);
+  if (Date.now() < syzygyRetryAfter) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(syzygyEndpoint + '?fen=' + encodeURIComponent(fen), {
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      signal: controller.signal,
+    });
+    if (response.ok) return await response.json();
+    if ([403, 429].includes(response.status) || response.status >= 500) {
+      syzygyRetryAfter = Date.now() + syzygyRetryDelay;
+    }
+  } catch {
+    syzygyRetryAfter = Date.now() + syzygyRetryDelay;
+  } finally {
+    clearTimeout(timer);
+  }
+  return null;
+}
+
+function syzygyResult(raw, perspective) {
+  const index = syzygyCategories.indexOf(raw?.category);
+  if (index < 0) return null;
+  const wdl = perspective * (index - 2) || 0;
+  const metric = value => Number.isSafeInteger(value) ? (perspective * value || 0) : null;
+  return {
+    category: syzygyCategories[wdl + 2],
+    wdl,
+    expectation: wdl === 2 ? 1 : wdl === -2 ? 0 : 0.5,
+    dtz: metric(raw.dtz),
+    preciseDtz: metric(raw.precise_dtz),
+    dtm: metric(raw.dtm),
+  };
+}
+
+function syzygyNormalize(raw, legal, playedUci) {
+  const result = syzygyResult(raw, 1);
+  if (!result || !Array.isArray(raw.moves)) return null;
+  const moves = new Map();
+  for (const entry of raw.moves) {
+    // The server reports each child from the opponent's perspective.
+    const child = syzygyResult(entry, -1);
+    if (!child || !legal.has(entry.uci) || moves.has(entry.uci)) return null;
+    const san = legal.get(entry.uci);
+    moves.set(entry.uci, {
+      ...child, uci: entry.uci, san, checkmate: san.endsWith('#'), zeroing: entry.zeroing === true,
+    });
+  }
+  if (moves.size !== legal.size) return null;
+  const ordered = [...moves.values()].sort((first, second) => second.wdl - first.wdl);
+  const best = ordered[0];
+  if (best.wdl !== result.wdl) return null;
+  return {
+    ...result, source: 'syzygy', moves: ordered, best,
+    bestMoves: ordered.filter(move => move.wdl === best.wdl), played: moves.get(playedUci),
+  };
+}
+
+async function probeTablebase(position, uci, {enabled = true, timeoutMs = 800} = {}) {
+  if (!enabled) return null;
+  const [placement, turn, castling, enPassant, clock] = position.fen().split(' ');
+  const halfmoves = Number(clock);
+  if ((placement.match(/[prnbqk]/gi) || []).length > 7 || castling !== '-' || halfmoves >= 99) {
+    return null;
+  }
+  if (halfmoves) {
+    const keys = [`${placement} ${turn} ${castling} ${enPassant}`];
+    for (const move of position.history({verbose: true}).slice(-halfmoves)) {
+      keys.push(move.before.split(' ').slice(0, 4).join(' '));
+    }
+    if (keys.length !== new Set(keys).size) return null;
+  }
+
+  const legal = new Map(position.moves({verbose: true}).map(move => [move.lan, move.san]));
+  if (!legal.has(uci)) return null;
+  // Fullmove number has no effect on the tablebase. Retain the halfmove clock.
+  const fen = [placement, turn, castling, enPassant, clock, '1'].join(' ');
+  const raw = await syzygyFetch(fen, timeoutMs);
+  const result = syzygyNormalize(raw, legal, uci);
+  if (result) syzygyRemember(fen, raw);
+  return result;
+}
+
+// This adapter runs in the chess-rules worker. Its caller serializes reviews.
 let sfWorker, waiting, ready;
 function discardEngine(error) {
   clearTimeout(waiting?.timer);
@@ -139,28 +242,45 @@ function initialize(url) {
     }
   };
   ready=command(['uci'],line=>line==='uciok'?true:undefined)
-    .then(()=>command(['setoption name UCI_ShowWDL value true','isready'],line=>line==='readyok'?true:undefined));
+    .then(()=>command(['isready'],line=>line==='readyok'?true:undefined));
   return ready;
 }
-async function analyseUci(position, onlyMove) {
+// WinPercent curve used by Lichess, with scores relative to the side to move.
+function advantage(cp) {
+  return 1/(1+Math.exp(-0.00368208*cp));
+}
+async function analyseUci(position, depth, moves=[]) {
   const lines=new Map();
+  let bestMove;
   await command([
-    'setoption name MultiPV value '+(onlyMove?1:2),
+    'setoption name MultiPV value 2',
     'position '+position,
-    'go depth 24'+(onlyMove?' searchmoves '+onlyMove:'')
+    'go depth '+depth+(moves.length?' searchmoves '+moves.join(' '):'')
   ],line=>{
-    if(line.startsWith('bestmove ')) return true;
+    if(line.startsWith('bestmove ')){
+      bestMove=line.split(/\s+/)[1];
+      return true;
+    }
     const score=/\bscore (cp|mate) (-?\d+)\b/.exec(line);
     const pv=/\bpv (.+)$/.exec(line);
-    const wdl=/\bwdl (\d+) (\d+) (\d+)\b/.exec(line);
-    if(!wdl || !score || !pv || /\b(lowerbound|upperbound)\b/.test(line)) return;
+    const reached=/\bdepth (\d+)\b/.exec(line);
+    if(!score||!pv||!reached||/\b(lowerbound|upperbound)\b/.test(line)) return;
     const index=Number(/\bmultipv (\d+)/.exec(line)?.[1]||1);
     const n=Number(score[2]), isMate=score[1]==='mate';
-    lines.set(index,{expectation:(Number(wdl[1])+Number(wdl[2])/2)/1000,mateDistance:isMate?n:null,
-      score:isMate?(n>0?'Mate em ':'Sofre mate em ')+Math.abs(n):n/100,pv:pv[1].trim().split(/\s+/)});
+    const lineDepth=Number(reached[1]);
+    if(!lines.has(lineDepth)) lines.set(lineDepth,new Map());
+    lines.get(lineDepth).set(index,{
+      depth:lineDepth, expectation:isMate?Number(n>0):advantage(n),mateDistance:isMate?n:null,
+      score:isMate?(n>0?'Mate em ':'Sofre mate em ')+Math.abs(n):n/100,pv:pv[1].trim().split(/\s+/)
+    });
   });
-  if(!lines.has(1)) throw Error('O Stockfish não devolveu uma linha válida para a posição.');
-  return [lines.get(1),lines.get(2)].filter(Boolean);
+  for(const reached of [...lines.keys()].sort((a,b)=>b-a)){
+    const batch=lines.get(reached);
+    if(batch.get(1)?.pv[0]===bestMove && (batch.has(2)||![...lines.values()].some(row=>row.has(2)))){
+      return [...batch.values()].sort((a,b)=>Number(b.pv[0]===bestMove)-Number(a.pv[0]===bestMove));
+    }
+  }
+  throw Error('A busca terminou sem variantes comparáveis. Tente analisar novamente.');
 }
 
 /*
@@ -11609,47 +11729,95 @@ function label(loss,isBest,before,runnerUp,forced,sacrifice,mateDistance) {
        ((runnerUp<=0.25 && before>0.25) || (runnerUp<=0.55 && before>=0.80))) return 'Ótimo';
     return 'Melhor';
   }
-  for(const [limit,grade] of [[0.02,'Excelente'],[0.05,'Bom'],[0.10,'Imprecisão'],[0.20,'Erro']]) {
+  for(const [limit,grade] of [[0.02,'Excelente'],[0.05,'Bom'],[0.10,'Imprecisão'],[0.15,'Erro']]) {
     if(loss<=limit+1e-9) return grade;
   }
   return 'Capivarada';
 }
 function openingKey(fen) {return fen.split(' ').slice(0,4).join(' ')}
-async function reviewMove(pos,uci,position,url) {
-  const legal=pos.moves({verbose:true});
-  const played=legal.find(m=>m.lan===uci);
-  if(!played) throw Error('Lance ilegal.');
-  await initialize(url);
-  const lines=await analyseUci(position);
-  const best=lines[0];
-  const bestUci=best.pv[0];
-  const bestMove=legal.find(m=>m.lan===bestUci);
-  if(!bestMove) throw Error('O Stockfish indicou um lance inválido.');
-  const actual=lines.find(line=>line.pv[0]===uci)||(await analyseUci(position,uci))[0];
-  for(const line of new Set([...lines,actual])) {
+async function searchPosition(pos,position,depth,moves){
+  const lines=await analyseUci(position,depth,moves);
+  for(const line of lines) {
     pos.move(line.pv[0]);
     if(pos.isStalemate() || pos.isInsufficientMaterial() || (!pos.isCheckmate() && (pos._halfMoves>=150 || pos._getPositionCount(pos._hash)>=5))) {
       line.expectation=0.5;line.score=0;line.mateDistance=null;
     }
     pos.undo();
   }
+  return lines;
+}
+async function reviewMove(pos,uci,position,url) {
+  const legal=pos.moves({verbose:true});
+  const played=legal.find(m=>m.lan===uci);
+  if(!played) throw Error('Lance ilegal.');
+  await initialize(url);
+  pos.move(uci);
+  const captures=pos.moves({verbose:true});
+  const sacrifice=['n','b','r','q'].includes(played.piece) && captures.some(m=>
+    m.to===played.to && m.captured && values[played.piece]-(values[played.captured]||0)-values[m.piece]>=150);
+  pos.undo();
+  let previous,lines,actual,runnerUp;
+  for(const depth of [16,20,24]){
+    if(depth===20 && !previous) continue;
+    lines=await searchPosition(pos,position,depth);
+    actual=lines.find(line=>line.pv[0]===uci);
+    const top=lines[0], second=lines[1];
+    const quiet=!sacrifice && actual && second && lines.every(line=>line.mateDistance===null && line.depth>=depth)
+      && top.expectation>=0.35 && top.expectation<=0.65 && top.expectation-actual.expectation<=0.012 && Math.abs(top.expectation-second.expectation)<0.10;
+    if(depth===20 && quiet && previous===top.pv[0]) break;
+    previous=quiet?top.pv[0]:null;
+  }
+  runnerUp=lines[1]?.expectation;
+  if(!actual){
+    const original=lines;
+    lines=await searchPosition(pos,position,24,[original[0].pv[0],uci]);
+    actual=lines.find(line=>line.pv[0]===uci);
+    if(!actual||lines.length!==2) throw Error('O motor não confirmou as duas alternativas.');
+    runnerUp=Math.max(runnerUp??0,lines[1].expectation);
+  }
+  const best=lines[0],bestUci=best.pv[0],bestMove=legal.find(m=>m.lan===bestUci);
+  if(!bestMove) throw Error('O Stockfish indicou um lance inválido.');
   const perspective=pos.turn()==='w'?1:-1;
   const before=best.expectation, after=actual.expectation, loss=Math.max(0,before-after);
   pos.move(uci);
   const key=openingKey(pos.fen());
   const vector=components(pos).map(v=>v*perspective/100);
   const replies=pos.moves({verbose:true});
-  const sacrifice=['n','b','r','q'].includes(played.piece) && replies.some(m=>
-    m.to===played.to && m.captured && values[played.piece]-(values[played.captured]||0)-values[m.piece]>=150);
   const reply=replies.find(m=>m.lan===actual.pv[1])?.san;
   const forced=legal.length===1;
-  const grade=label(loss,uci===bestUci,before,lines[1]?.expectation??before,forced,sacrifice,actual.mateDistance);
+  const bestMate=best.mateDistance,playedMate=actual.mateDistance;
+  let mateEvent=null;
+  if(bestMate>0 && playedMate>bestMate) mateEvent='delayed';
+  else if(playedMate<0 && !(bestMate<0)) mateEvent='allowed';
+  else if(bestMate>0 && !(playedMate>0)) mateEvent='lost';
+  let grade=label(loss,uci===bestUci,before,runnerUp??before,forced,sacrifice,playedMate);
+  if(mateEvent==='delayed' && grade==='Excelente') grade='Bom';
   return {vector,playedUci:uci,played:played.san,bestUci,best:bestMove.san,reply,score:actual.score,label:grade,
+    mateEvent,depth:Math.min(best.depth,actual.depth),priorWhiteMate:bestMate===null?null:perspective*bestMate,
     loss,forced,book:Object.hasOwn(openingBook,key),opening:openingBook[key]||null,
     priorWhiteExpectation:perspective===1?before:1-before,whiteExpectation:perspective===1?after:1-after,
     checkmate:pos.isCheckmate(),whiteMate:actual.mateDistance===null?null:
       perspective*(actual.mateDistance>0?Math.max(1,actual.mateDistance-1):actual.mateDistance)};
 
+}
+function applyTablebase(review,proof,color){
+  if(!proof) return review;
+  const before=proof.expectation,after=proof.played.expectation;
+  const best=proof.moves.find(m=>m.uci===review.bestUci && m.expectation===before)||proof.best;
+  const replaced=best.uci!==review.bestUci;
+  if(before>after) review.label='Capivarada';
+  else if(review.playedUci!==best.uci) review.label='Excelente';
+  else if(replaced || !['Brilhante','Ótimo','Melhor'].includes(review.label)) review.label='Melhor';
+  else if(review.label==='Ótimo' && proof.moves.filter(m=>m.expectation===before).length>1) review.label='Melhor';
+  for(const [field,expectation] of [['priorWhiteMate',before],['whiteMate',after]]){
+    const mate=review[field];
+    if(mate && (expectation!==Number((mate>0)===(color==='w')) || (field==='priorWhiteMate'&&replaced))){
+      review[field]=null;review.mateEvent=null;
+    }
+  }
+  if(review.mateEvent==='delayed'&&review.label==='Excelente') review.label='Bom';
+  return Object.assign(review,{tablebase:true,best:best.san,bestUci:best.uci,loss:before-after,
+    priorWhiteExpectation:color==='w'?before:1-before,whiteExpectation:color==='w'?after:1-after});
 }
 async function handle({id,path,data,stockfishUrl}){
   try {
@@ -11678,7 +11846,9 @@ async function handle({id,path,data,stockfishUrl}){
         uci=move.lan;
       }
       const position='fen '+new Chess(data.fen).fen()+(history.length?' moves '+history.join(' '):'');
-      result=await reviewMove(pos,uci,position,stockfishUrl);
+      const color=pos.turn();
+      const [proof,review]=await Promise.all([probeTablebase(pos,uci),reviewMove(pos,uci,position,stockfishUrl)]);
+      result=applyTablebase(review,proof,color);
     }
     postMessage({id,result});
   } catch(error) {postMessage({id,error:error.message})}
@@ -12497,6 +12667,7 @@ function embeddedUrl(id,type) {
 const stockfishUrl=embeddedUrl('sf-loader','text/javascript')+'#'+encodeURIComponent(embeddedUrl('sf-wasm','application/wasm'));
 let engine, sequence=0;
 const pending=new Map();
+const reviewedMoves=new Map();
 function cancelReview() {
   if(engine) engine.terminate();
   engine=null;
@@ -12779,21 +12950,29 @@ async function diagram(data) {
 async function api(path,data) {
   if(path==='/diagram') return diagram(data);
   if(path==='/game'&&data.url) data={pgn:await publicPgn(data.url)};
-  return new Promise((resolve,reject)=>{
+  // The complete history distinguishes repetitions and fifty-move claims.
+  const key=path==='/review'?JSON.stringify([data.fen,data.history,data.uci]):null;
+  if(key && reviewedMoves.has(key)) return reviewedMoves.get(key);
+  const result=await new Promise((resolve,reject)=>{
     const id=++sequence;
     pending.set(id,{resolve,reject});
     getEngine().postMessage({id,path,data,stockfishUrl});
   });
+  if(key){
+    if(reviewedMoves.size>=512) reviewedMoves.delete(reviewedMoves.keys().next().value);
+    reviewedMoves.set(key,result);
+  }
+  return result;
 }
 const explanations={
  'Brilhante':{icon:'!!',color:'#84e0d9',phrase:'foi um lance brilhante',detail:'O sacrifício de material mantém a posição competitiva.',marker:'best'},
  'Ótimo':{icon:'!',color:'#9ccbf2',phrase:'foi um ótimo lance',detail:'Este foi o único lance a manter uma avaliação próxima da melhor linha.',marker:'best'},
  'Melhor':{icon:'★',color:'#a8ce76',phrase:'foi o melhor lance',detail:'O motor escolheu esta jogada como a melhor continuação.',marker:'best'},
- 'Excelente':{icon:'✓',color:'#b4ce8a',phrase:'foi um lance excelente',detail:'A jogada preservou quase todos os pontos esperados da posição.'},
- 'Bom':{icon:'•',color:'#c9c1ac',phrase:'foi um bom lance',detail:'A diferença em pontos esperados ficou pequena.'},
- 'Imprecisão':{icon:'?!',color:'#f1cc74',phrase:'foi uma imprecisão',detail:'A melhor alternativa teria preservado mais pontos esperados.',marker:'loss'},
- 'Erro':{icon:'?',color:'#ffb088',phrase:'foi um erro',detail:'A jogada cedeu uma parte importante dos pontos esperados.',marker:'loss'},
- 'Capivarada':{icon:'??',color:'#ff9788',phrase:'foi uma capivarada',detail:'A jogada causou uma queda grande nos pontos esperados.',marker:'loss'}
+ 'Excelente':{icon:'✓',color:'#b4ce8a',phrase:'foi um lance excelente',detail:'A jogada preservou quase toda a avaliação da melhor linha.'},
+ 'Bom':{icon:'•',color:'#c9c1ac',phrase:'foi um bom lance',detail:'A posição ficou próxima da melhor continuação.'},
+ 'Imprecisão':{icon:'?!',color:'#f1cc74',phrase:'foi uma imprecisão',detail:'A melhor alternativa teria preservado melhor a posição.',marker:'loss'},
+ 'Erro':{icon:'?',color:'#ffb088',phrase:'foi um erro',detail:'A jogada piorou a avaliação de quem jogou.',marker:'loss'},
+ 'Capivarada':{icon:'??',color:'#ff9788',phrase:'foi uma capivarada',detail:'A jogada causou uma queda grande na avaliação.',marker:'loss'}
 };
 const percent=new Intl.NumberFormat('pt-BR',{style:'percent',maximumFractionDigits:0});
 const evaluation=new Intl.NumberFormat('pt-BR',{maximumFractionDigits:2,signDisplay:'exceptZero'});
@@ -12805,13 +12984,13 @@ function mateText(mate,checkmate=false){
 }
 function setEvaluation(review,before=false){
  const chance=before?review?.priorWhiteExpectation:review?.whiteExpectation;
- const mate=before?null:review?.whiteMate;
+ const mate=before?review?.priorWhiteMate:review?.whiteMate;
  const bar=el('evalBar'), fill=el('evalFill'), value=el('evalValue');
  fill.style.height=(measured(chance)?100*chance:50)+'%';
  bar.dataset.side=(mate?mate>0:!measured(chance)||chance>=.5)?'white':'black';
- value.textContent=mate?(review.checkmate?'#':'M'+Math.abs(mate)):measured(chance)?percent.format(Math.max(chance,1-chance)):'';
- bar.setAttribute('aria-label',mate?mateText(mate,review.checkmate):measured(chance)
-   ?'Pontos esperados: brancas '+percent.format(chance)+', pretas '+percent.format(1-chance)
+ value.textContent=mate?(review.checkmate&&!before?'#':'M'+Math.abs(mate)):measured(chance)?percent.format(Math.max(chance,1-chance)):'';
+ bar.setAttribute('aria-label',mate?mateText(mate,review.checkmate&&!before):measured(chance)
+   ?'Índice de vantagem: brancas '+percent.format(chance)+', pretas '+percent.format(1-chance)
    :'Avaliação indisponível');
 }
 function gradeIcon(grade,cssClass){
@@ -12846,7 +13025,14 @@ function result(r){
  const grade=explanations[r?.label],lance=turn?turnLabel(turn):r.played;
  const title=add('h2',grade?lance+' '+grade.phrase+'.':'Lance '+lance,'review-title');
  if(grade) title.prepend(gradeIcon(grade,'review-icon'));
- if(grade) add('p',grade.detail);
+ if(grade){
+   const mateNotes={
+     delayed:'Havia um mate mais rápido. O lance ainda força a vitória.',
+     lost:'A melhor linha forçava mate. Na continuação jogada, o motor já não demonstrou esse mate.',
+     allowed:'Este lance permitiu um mate forçado ao adversário.'
+   };
+   add('p',mateNotes[r.mateEvent]||grade.detail);
+ }
  const opening=r?.opening||turn?.opening;
  if(opening||r?.book) add('p',[opening,r?.book?'Lance de livro':null].filter(Boolean).join(' · '),'review-context');
  if(r?.forced) add('p','Era o único lance legal.','review-context');
@@ -12856,8 +13042,12 @@ function result(r){
  }
  if(r.best) add('p','Melhor lance na posição anterior: '+r.best);
  if(r.reply) add('p','Melhor resposta após o lance: '+r.reply);
+ if(r.tablebase){
+   const outcome=r.whiteExpectation===0.5?'empate':r.whiteExpectation===1?'vitória das brancas':'vitória das pretas';
+   add('p','Syzygy confirma '+outcome+' com jogo perfeito.');
+ }
  if(r.whiteMate) add('p',mateText(r.whiteMate,r.checkmate)+'.');
- else if(measured(r.score)) add('p','Avaliação para quem jogou: '+evaluation.format(r.score)+' peões.');
+ else if(!r.tablebase&&measured(r.score)) add('p','Avaliação para quem jogou: '+evaluation.format(r.score)+' peões.');
  if(measured(r.loss)&&r.loss>0){
    const drop=new Intl.NumberFormat('pt-BR',{maximumFractionDigits:1}).format(r.loss*100);
    add('p','Este lance perdeu '+drop+' pontos percentuais em relação a '+r.best+'.');
@@ -12866,7 +13056,7 @@ function result(r){
    const names=['Material','Domínio central','Ataque','Defesa'];
    add('small','Posição de quem jogou · '+r.vector.map((v,i)=>names[i]+' '+evaluation.format(v)).join(' · '));
  }
- add('small','Stockfish 19 Lite · profundidade 24','result-engine');
+ add('small','Stockfish 19 Lite · profundidade '+r.depth,'result-engine');
  if(moveSquares(r.bestUci).length){
    const button=document.createElement('button');
    button.className='secondary';
@@ -12899,10 +13089,11 @@ const chartInset=9;
 function positionText(index){
  const review=reviews[index];
  const label=index<0?'Posição inicial':turnLabel(game.turns[index]);
+ const mate=index<0?reviews[0]?.priorWhiteMate:review?.whiteMate;
  const chance=index<0?reviews[0]?.priorWhiteExpectation:review?.whiteExpectation;
  const delta=review?Math.round(100*(chance-review.priorWhiteExpectation)):0;
  const change=delta?' · '+(delta>0?'+':'')+delta+' p.p. para as brancas':'';
- return label+(review?.whiteMate?' · '+mateText(review.whiteMate,review.checkmate):measured(chance)?' · Brancas '+percent.format(chance)+change:'');
+ return label+(mate?' · '+mateText(mate,review?.checkmate):measured(chance)?' · Brancas '+percent.format(chance)+change:'');
 }
 function renderChart(){
  if(!game||mode!=='game') return;
@@ -13086,7 +13277,7 @@ async function analyzeTurns(g,id){
  for(let i=reviews.length;i<g.turns.length;i++){
    const t=g.turns[i];
    if(id!==job)return;
-   msg('Profundidade 24 · analisando '+(i+1)+' de '+g.turns.length+'…');
+   msg('Analisando lance '+(i+1)+' de '+g.turns.length+'…');
    const r=await api('/review',{fen:g.start,history:g.turns.slice(0,i).map(m=>m.uci),uci:t.uci});
    if(id!==job)return;
    reviews[i]=r;
