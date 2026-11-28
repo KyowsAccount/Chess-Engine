@@ -26,6 +26,12 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(components(board)[0], 100)
         self.assertEqual(components(board), tuple(-v for v in components(board.mirror())))
 
+    def test_occupied_square_contested_by_enemy(self):
+        # The king defends a2 in both positions. The pawn attacks a2 only on b3.
+        attacked = chess.Board("7k/8/8/8/8/1p6/R7/K7 w - - 0 1")
+        clear = chess.Board("7k/8/8/8/1p6/8/R7/K7 w - - 0 1")
+        self.assertEqual(components(clear)[1] - components(attacked)[1], 7)
+
     def test_legal_trap_accepting_the_queen_allows_mate(self):
         board = chess.Board("rn1qkbnr/ppp2p1p/3p2p1/4p3/2B1P1b1/2N2N2/PPPP1PPP/R1BQK2R w KQkq - 0 5")
         self.assertEqual(review(board, board.parse_san("Nxe5"))["best"], "Nxe5")

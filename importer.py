@@ -10,11 +10,23 @@ import urllib.request
 
 _MAX_RESPONSE = 5 * 1024 * 1024
 _TIMEOUT = 15
+_CHESS_GAME = re.compile(
+    r"/(?:[a-z]{2}(?:-[a-z]{2})?/)?(?:(?:game|analysis/game)/(live|daily)|(live|daily)/game)/(\d{1,20})",
+    re.IGNORECASE,
+)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+class _AccessError(ValueError):
+    """The provider denied or rate-limited the public request."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
 
 
 def _get(url, accept):
@@ -27,6 +39,11 @@ def _get(url, accept):
         with opener.open(request, timeout=_TIMEOUT) as response:
             data = response.read(_MAX_RESPONSE + 1)
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        if isinstance(exc, urllib.error.HTTPError):
+            if exc.code == 429:
+                raise _AccessError(exc.code, "O serviço limitou as consultas. Tente mais tarde ou abra o PGN.") from exc
+            if exc.code == 403:
+                raise _AccessError(exc.code, "O serviço bloqueou o acesso à partida. Você pode abrir o PGN.") from exc
         raise ValueError("Não foi possível obter a partida; verifique se ela é pública e tente novamente.") from exc
     if len(data) > _MAX_RESPONSE:
         raise ValueError("A resposta do servidor excede o limite permitido.")
@@ -39,8 +56,42 @@ def _get(url, accept):
 def _json(url):
     try:
         return json.loads(_get(url, "application/json"))
+    except _AccessError:
+        raise
     except (ValueError, TypeError) as exc:
         raise ValueError("Não foi possível obter dados válidos da partida.") from exc
+
+
+def _chess_game(path):
+    match = _CHESS_GAME.fullmatch(path.rstrip("/"))
+    return ((match[1] or match[2]).lower(), match[3]) if match else None
+
+
+def _archive_pgn(archive, target):
+    games = archive.get("games") if isinstance(archive, dict) else None
+    if not isinstance(games, list):
+        return None
+    for entry in games:
+        if not isinstance(entry, dict):
+            continue
+        pgn = entry.get("pgn")
+        if not isinstance(pgn, str) or not pgn.strip():
+            continue
+        link = entry.get("url")
+        if not link:
+            header = re.search(r'^\[Link "([^"]+)"\]', pgn, re.MULTILINE)
+            link = header[1] if header else None
+        if not isinstance(link, str):
+            continue
+        try:
+            parsed = urllib.parse.urlsplit(link)
+            if (parsed.scheme == "https" and parsed.hostname in ("chess.com", "www.chess.com")
+                    and not parsed.username and not parsed.password and parsed.port in (None, 443)
+                    and _chess_game(parsed.path) == target):
+                return pgn
+        except ValueError:
+            continue
+    return None
 
 
 def _find_metadata(value):
@@ -90,7 +141,8 @@ def fetch_pgn(url):
     if not isinstance(url, str) or len(url) > 2048:
         raise ValueError("URL inválida.")
     try:
-        parsed = urllib.parse.urlsplit(url.strip())
+        address = url.strip()
+        parsed = urllib.parse.urlsplit(address if "://" in address else "https://" + address)
         host = (parsed.hostname or "").lower()
         port = parsed.port
     except ValueError as exc:
@@ -99,15 +151,15 @@ def fetch_pgn(url):
         raise ValueError("Use uma URL HTTPS pública do Lichess ou Chess.com.")
     path = parsed.path.rstrip("/")
     if host in ("lichess.org", "www.lichess.org"):
-        match = re.fullmatch(r"/(?:game/)?([A-Za-z0-9]{8})(?:[A-Za-z0-9]{4})?(?:/(?:white|black))?", path)
+        match = re.fullmatch(r"/(?:(?:embed/)?game/)?([A-Za-z0-9]{8})(?:[A-Za-z0-9]{4})?(?:/(?:white|black))?", path)
         if not match:
             raise ValueError("URL de partida do Lichess inválida.")
         pgn = _get("https://lichess.org/game/export/" + match.group(1), "application/x-chess-pgn")
     elif host in ("chess.com", "www.chess.com"):
-        match = re.fullmatch(r"/(?:(?:game|analysis/game)/(live|daily)|(live|daily)/game)/(\d{1,20})", path)
-        if not match:
+        target = _chess_game(path)
+        if not target:
             raise ValueError("URL de partida do Chess.com inválida.")
-        kind, game_id = match.group(1) or match.group(2), match.group(3)
+        kind, game_id = target
         query = urllib.parse.parse_qs(parsed.query, max_num_fields=100)
         names, months = [], []
         for key in ("username", "user", "player"):
@@ -123,6 +175,10 @@ def fetch_pgn(url):
                         months.append(month)
         try:
             game = _json("https://www.chess.com/callback/" + kind + "/game/" + game_id)
+        except _AccessError as exc:
+            if exc.status == 429:
+                raise
+            game = {}
         except ValueError:
             game = {}
         if not isinstance(game, dict):
@@ -149,6 +205,8 @@ def fetch_pgn(url):
                                 found = re.fullmatch(r"https://api\.chess\.com/pub/player/[A-Za-z0-9_-]{1,25}/games/(\d{4})/(0[1-9]|1[0-2])", address, re.IGNORECASE)
                                 if found:
                                     candidates.append((int(found[1]), int(found[2])))
+                    except _AccessError:
+                        raise
                     except ValueError:
                         continue
                 for year, month in candidates:
@@ -156,15 +214,11 @@ def fetch_pgn(url):
                         break
                     try:
                         archive = _json(f"https://api.chess.com/pub/player/{name}/games/{year:04d}/{month:02d}")
+                    except _AccessError:
+                        raise
                     except ValueError:
                         continue
-                    if isinstance(archive, dict) and isinstance(archive.get("games"), list):
-                        for entry in archive["games"]:
-                            if isinstance(entry, dict):
-                                game_url = entry.get("url", "")
-                                if isinstance(game_url, str) and re.fullmatch(r"https://(?:www\.)?chess\.com/(?:game/)?" + kind + r"/(?:game/)?" + game_id + r"/?", game_url, re.IGNORECASE):
-                                    pgn = entry.get("pgn")
-                                    break
+                    pgn = _archive_pgn(archive, target)
                     if pgn:
                         break
                 if pgn:

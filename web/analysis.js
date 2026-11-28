@@ -1,20 +1,10 @@
-// Search the legal moves of a chess.js 1.4 position in a background worker.
-// Its 0x88 board indexes a8 at zero and successive ranks 16 squares apart.
+// Review annotations on the chess.js 0x88 board. Stockfish supplies the move scores.
 const values = {p:100,n:320,b:330,r:500,q:900,k:20000};
 const mate = 100000;
-function bonuses(type, file, rank, phase) {
-  const inner = Math.min(file,7-file), center = inner+Math.min(rank,7-rank);
-  switch(type) {
-    case 'p': return 7*Math.max(rank-1,0)+4*inner+10*([3,4].includes(rank)&&[3,4].includes(file));
-    case 'n': return 12*center-45;
-    case 'b': return 5*center+5*(rank>0)-20;
-    case 'r': return 2*inner+12*(rank===6);
-    case 'q': return 2*center-4*Math.max(rank-1,0);
-    case 'k': {
-      const middle=14*(rank===0&&[1,2,6].includes(file))-7*rank-12*[3,4].includes(file);
-      return Math.floor((middle*phase+(10*center-25)*(24-phase))/24);
-    }
-  }
+function kingSafety(file,rank,phase) {
+  const middle=14*(rank===0&&[1,2,6].includes(file))-7*rank-12*[3,4].includes(file);
+  const end=10*(Math.min(file,7-file)+Math.min(rank,7-rank))-25;
+  return Math.floor((middle*phase+end*(24-phase))/24);
 }
 const offsets = {
   n:[-33,-31,-18,-14,14,18,31,33], b:[-17,-15,15,17],
@@ -34,17 +24,14 @@ function components(pos) {
     const white=p.color==='w',sign=white?1:-1, bit=white?1:2;
     const enemyKing=pos._kings[white?'b':'w'];
     const file=sq%16, rank=white?7-(sq>>4):sq>>4;
-    const positional=bonuses(p.type,file,rank,Math.min(phase,24));
-    if(p.type==='k') defense+=sign*positional;
-    else {material+=sign*values[p.type];center+=sign*positional}
-    center+=sign*14*central[sq];
+    if(p.type==='k') defense+=sign*kingSafety(file,rank,Math.min(phase,24));
+    else material+=sign*values[p.type];
     if(p.type==='p') files[p.color][file]++;
     if(p.type==='b') bishops[p.color]++;
     const sliding=p.type==='b'||p.type==='r'||p.type==='q';
     for(const step of offsets[p.type]||pawnSteps[p.color]) {
       for(let to=sq+step;!(to&0x88);to+=step) {
         cover[to]|=bit;
-        center+=sign*9*central[to];
         if(to!==enemyKing && Math.abs((to>>4)-(enemyKing>>4))<=1 && Math.abs(to%16-enemyKing%16)<=1) attack+=sign*4;
         const target=board[to];
         if(target && target.color!==p.color && target.type!=='k') {
@@ -57,6 +44,9 @@ function components(pos) {
   }
   for(let sq=0;sq<120;sq++) {
     const p=board[sq];
+    if(p && !(cover[sq] & (p.color==='w'?2:1))) {
+      center+=(p.color==='w'?1:-1)*(central[sq]?14:7);
+    }
     if(cover[sq]===3 && p && p.type!=='k') defense+=(p.color==='w'?1:-1)*Math.min(32,Math.floor(values[p.type]/12));
   }
   for(const color of ['w','b']) {
@@ -69,57 +59,6 @@ function components(pos) {
     });
   }
   return [material,center,attack,defense];
-}
-function evaluate(pos) {
-  const [material,center,attack,defense]=components(pos);
-  return (pos.turn()==='w'?1:-1)*(material+center+attack+defense);
-}
-// Each review runs synchronously in its worker. Reuse bounds only at the
-// same horizon and ply (mate distance) and with the same draw clock.
-const searchCache=new Map();
-function search(pos,depth,ply,alpha,beta) {
-  const key=pos._hash;
-  const hit=searchCache.get(key);
-  if(hit && hit.depth===depth && hit.ply===ply && hit.clock===pos._halfMoves) {
-    if(hit.bound==='exact' || (hit.bound==='lower' && hit.score>=beta) ||
-       (hit.bound==='upper' && hit.score<=alpha)) return hit.score;
-  }
-  const score=searchPosition(pos,depth,ply,alpha,beta);
-  if(searchCache.size<60000 || hit) {
-    const bound=score>=beta?'lower':score<=alpha?'upper':'exact';
-    searchCache.set(key,{score,depth,ply,clock:pos._halfMoves,bound});
-  }
-  return score;
-}
-function searchPosition(pos,depth,ply,alpha,beta) {
-  const checked=pos.isCheck();
-  let moves=pos._moves();
-  if(!moves.length) return checked?-mate+ply:0;
-  if(pos.isInsufficientMaterial()||pos._halfMoves>=150) return 0;
-  let best=-mate-1;
-  if(depth<=0 && (!checked || depth===-4)) {
-    best=evaluate(pos);
-    if(depth===-4 || best>=beta) return best;
-    alpha=Math.max(alpha,best);
-    moves=moves.filter(m=>{
-      if(m.captured||m.promotion) return true;
-      if(depth!==0) return false;
-      pos._makeMove(m);
-      const check=pos.isCheck();
-      pos._undoMove();
-      return check;
-    });
-  }
-  const priority=m=>10*((values[m.captured]||0)+(values[m.promotion]||0))-(m.captured?values[m.piece]:0);
-  moves.sort((a,b)=>priority(b)-priority(a));
-  for(const m of moves) {
-    pos._makeMove(m);
-    best=Math.max(best,-search(pos,depth-1,ply+1,-beta,-alpha));
-    pos._undoMove();
-    alpha=Math.max(alpha,best);
-    if(alpha>=beta) break;
-  }
-  return best;
 }
 function label(best,played,forced,book,unique,sacrifice) {
   if(forced) return 'Forçado';
@@ -138,39 +77,52 @@ function label(best,played,forced,book,unique,sacrifice) {
   }
   return 'Capivarada';
 }
-function reviewMove(pos,uci,depth=3) {
-  searchCache.clear();
-  const legal=pos._moves(), toUci=m=>algebraic(m.from)+algebraic(m.to)+(m.promotion||'');
-  const played=legal.find(m=>toUci(m)===uci);
-  if(!played) throw Error('Lance ilegal.');
-  let best=-mate-1, playedScore, bestMove;
-  let alternative=-mate-1, sacrifice=false;
-  for(const move of [played,...legal.filter(m=>m!==played)]) {
-    pos._makeMove(move);
-    if(move===played && ['n','b','r','q'].includes(move.piece)) {
-      sacrifice=pos._moves().some(reply=>reply.to===move.to && reply.captured &&
-        values[move.piece]-(values[move.captured]||0)-values[reply.piece]>=150);
-    }
-    const score=-search(pos,depth-1,1,-mate-1,Math.min(mate+1,-best+150));
-    pos._undoMove();
-    if(move===played) playedScore=score;
-    if(move!==played) alternative=Math.max(alternative,score);
-    if(score>best) {best=score;bestMove=move}
+function vectorAfter(pos,pv,perspective) {
+  let pushed=0;
+  try {
+    for(const uci of pv.slice(0,2)) {pos.move(uci);pushed++}
+    return components(pos).map(v=>v*perspective);
+  } finally {
+    while(pushed-->0) pos.undo();
   }
-  const score=Math.abs(playedScore)>99000
-    ? (playedScore>0?'Mate em ':'Sofre mate em ')+Math.ceil((mate-Math.abs(playedScore))/2)
-    : playedScore/100;
-  const key=pos.fen().split(' ').slice(0,3).join(' ');
-  const book=openingBook[key]?.includes(uci);
-  const grade=label(best,playedScore,legal.length===1,book,playedScore-alternative>=150,sacrifice);
-  if(grade==='Capivarada' && depth===3 && playedScore!==-mate+2) return reviewMove(pos,uci,4);
-  const perspective=pos.turn()==='w'?1:-1;
-  pos._makeMove(played);
-  const vector=components(pos).map(value=>perspective*value/100);
-  pos._undoMove();
-  return {vector,label:grade,played:pos._moveToSan(played,legal),best:pos._moveToSan(bestMove,legal),score};
 }
-onmessage=({data:{id,path,data}})=>{
+async function reviewMove(pos,uci,position,url) {
+  const legal=pos.moves({verbose:true});
+  const played=legal.find(m=>m.lan===uci);
+  if(!played) throw Error('Lance ilegal.');
+  await initialize(url);
+  const lines=await analyseUci(position);
+  const best=lines[0];
+  const bestUci=best.pv[0];
+  const bestMove=legal.find(m=>m.lan===bestUci);
+  if(!bestMove) throw Error('O Stockfish indicou um lance inválido.');
+  const actual=lines.find(line=>line.pv[0]===uci)||(await analyseUci(position,uci))[0];
+  for(const line of new Set([...lines,actual])) {
+    pos.move(line.pv[0]);
+    if(pos.isStalemate() || pos.isInsufficientMaterial() || pos._halfMoves>=150) {
+      line.value=0;line.score=0;
+    }
+    pos.undo();
+  }
+  const perspective=pos.turn()==='w'?1:-1;
+  let value=Math.min(best.value,actual.value);
+  if(value<best.value && Math.max(Math.abs(value),Math.abs(best.value))<99000) {
+    const total=pv=>vectorAfter(pos,pv,perspective).reduce((sum,x)=>sum+x,0);
+    const correction=Math.max(-12,Math.min(12,Math.round((total(actual.pv)-total(best.pv))/8)));
+    value=Math.min(best.value-1,value+correction);
+  }
+  const book=openingBook[pos.fen().split(' ').slice(0,3).join(' ')]?.includes(uci);
+  pos.move(uci);
+  const vector=components(pos).map(v=>v*perspective/100);
+  const replies=pos.moves({verbose:true});
+  const sacrifice=['n','b','r','q'].includes(played.piece) && replies.some(m=>
+    m.to===played.to && m.captured && values[played.piece]-(values[played.captured]||0)-values[m.piece]>=150);
+  const reply=replies.find(m=>m.lan===actual.pv[1])?.san;
+  const unique=uci===bestUci && lines.length>1 && best.value-lines[1].value>=150;
+  return {vector,playedUci:uci,played:played.san,bestUci,best:bestMove.san,reply,score:actual.score,
+    label:label(best.value,value,legal.length===1,book,unique,sacrifice)};
+}
+async function handle({id,path,data,stockfishUrl}){
   try {
     let result;
     if(path==='/game') {
@@ -182,14 +134,20 @@ onmessage=({data:{id,path,data}})=>{
         turns:history.map(m=>({fen:m.before,uci:m.lan,san:m.san}))};
     } else {
       const pos=new Chess(data.fen);
+      const history=data.history||[];
+      for(const previous of history) pos.move(previous);
       let uci=data.uci;
       if(path==='/photo-move') {
         const move=pos.moves({verbose:true}).find(m=>m.after.split(' ')[0]===data.after);
         if(!move) throw Error('Confira as peças, o lado a jogar e os direitos especiais. As imagens precisam diferir por um lance legal.');
         uci=move.lan;
       }
-      result=reviewMove(pos,uci);
+      const position='fen '+new Chess(data.fen).fen()+(history.length?' moves '+history.join(' '):'');
+      result=await reviewMove(pos,uci,position,stockfishUrl);
     }
     postMessage({id,result});
   } catch(error) {postMessage({id,error:error.message})}
 };
+
+let queue=Promise.resolve();
+onmessage=({data})=>{queue=queue.then(()=>handle(data))};

@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Chess-Engine · importar partida",
+  "description": "Abre a partida indicada no Chess.com e lê seu PGN para o analisador.",
+  "version": "1.0.0",
+  "permissions": ["scripting"],
+  "host_permissions": ["https://www.chess.com/*"],
+  "background": {"service_worker": "background.js"},
+  "content_scripts": [{
+    "matches": ["https://kyowsaccount.github.io/Chess-Engine/*"],
+    "js": ["bridge.js"]
+  }]
+}
