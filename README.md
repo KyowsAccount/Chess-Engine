@@ -2,7 +2,11 @@
 
 Analise partidas de xadrez clássico no navegador. O motor próprio compara o lance jogado com as alternativas legais e mostra a avaliação em peões ou a distância até um mate encontrado.
 
-## Executar
+## Abrir no navegador
+
+A versão web contém o motor, a interface e a leitura de tabuleiros em um único arquivo. [Abrir a versão web](https://raw.githack.com/KyowsAccount/Chess-Engine/main/docs/index.html). Também é possível [baixar o HTML](https://github.com/KyowsAccount/Chess-Engine/raw/refs/heads/main/docs/index.html) e abri-lo no Edge ou Chrome. Clique em **Usar exemplo** para testar. PGN e imagens são analisados no próprio navegador. A importação por link depende das permissões de acesso do site da partida.
+
+## Executar a versão Python
 
 Use Python 3.10 ou posterior com suporte a venv e a biblioteca de sistema Cairo (no Debian/Ubuntu, libcairo2).
 
