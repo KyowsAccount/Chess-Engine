@@ -38,6 +38,14 @@ h2 {font-size:25px;margin-bottom:16px}
 .controls button {padding:6px 0;font-size:18px}
 #caption {grid-column:1/-1;text-align:center;font-size:15px;color:var(--muted)}
 .piece-badge {position:absolute;right:-4%;top:-4%;width:43%;height:43%;display:grid;place-items:center;border-radius:50%;background:var(--grade-color);color:#211e19;border:1px solid #262421;box-shadow:0 1px 3px #0006;font:900 clamp(8px,3cqw,16px)/1 "Segoe UI",sans-serif;z-index:1}
+.mate-winner {--mate-color:#d8f4a7}
+.mate-loser {--mate-color:#ff9f91}
+.mate-halo {position:absolute;inset:4%;border-radius:50%;border:2px solid var(--mate-color);background:color-mix(in srgb,var(--mate-color) 24%,transparent);pointer-events:none;animation:mate-halo .48s ease-out var(--mate-delay) both}
+.mate-loser .piece {animation:mate-king .44s ease-out var(--mate-delay)}
+.mate-label {position:absolute;bottom:3%;z-index:1;padding:2px 3px;border-radius:4px;background:#252422;color:var(--mate-color);font:750 clamp(7px,1.75cqw,12px)/1.1 "Segoe UI",sans-serif;white-space:nowrap;pointer-events:none;animation:mate-label .42s ease-out var(--mate-delay) both}
+@keyframes mate-halo {from{opacity:0;transform:scale(.68)}65%{transform:scale(1.04)}to{opacity:1;transform:scale(1)}}
+@keyframes mate-king {28%{transform:rotate(-8deg)}60%{transform:rotate(5deg)}}
+@keyframes mate-label {from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
 button,input,textarea,select {font:inherit}
 button {cursor:pointer;border:1px solid transparent;border-radius:9px;padding:9px 14px;font-weight:650;background:var(--green);color:#11170b;transition:background-color .15s,box-shadow .15s}
 button.secondary,button[aria-pressed=false]{background:#3b3936;color:var(--text);border-color:var(--line)}
@@ -79,7 +87,7 @@ summary {cursor:pointer;color:var(--text)}details,p {margin:12px 0}
 .preview {max-width:100%;max-height:230px;touch-action:none;cursor:crosshair;display:block}
 [hidden]{display:none!important}
 @media(max-width:820px){.layout{grid-template-columns:1fr}header{gap:12px}main{padding-top:18px}}
-@media(prefers-reduced-motion:reduce){button,#evalFill{transition:none}}
+@media(prefers-reduced-motion:reduce){button,#evalFill{transition:none}.mate-halo,.mate-label,.mate-loser .piece{animation:none}}
 </style>
 <main><header><h1>Estudo de partida</h1><nav aria-label="Modo de análise"><button id="gameTab" aria-pressed="true">Partida</button><button id="photoTab" aria-pressed="false">Duas imagens</button></nav></header>
 <div class="layout"><section>
@@ -102,6 +110,7 @@ const el=id=>document.getElementById(id), initial='rnbqkbnr/pppppppp/8/8/8/8/PPP
 let game=null,reviews=[],selected=-1,mode='game',job=0,images=[null,null],positions=[];
 let showingBest=false,photoReview=null, autoplay=0, analyzing=false;
 const files='abcdefgh';
+const moveDuration=560;
 const expand=fen=>[...fen.split(' ')[0].replaceAll('/','').replace(/[1-8]/g,n=>'.'.repeat(+n))];
 function compress(cells){return Array.from({length:8},(_,r)=>cells.slice(8*r,8*r+8).join('').replace(/\.+/g,x=>String(x.length))).join('/')}
 const squareIndex=name=>(8-Number(name[1]))*8+files.indexOf(name[0]);
@@ -116,7 +125,7 @@ function piece(symbol){
  icon.style.backgroundPositionX=(100*'KQRBNPkqrbnp'.indexOf(symbol)/11)+'%';
  return icon;
 }
-function draw(fen,{mark,arrow,motion}={}){
+function draw(fen,{mark,arrow,motion,mateWinner}={}){
  const cells=expand(fen),board=el('board'),marked=moveSquares(mark);
  const squares=cells.map((symbol,i)=>{
    const square=document.createElement('div'),row=i>>3,col=i%8,name=files[col]+(8-row);
@@ -144,7 +153,26 @@ function draw(fen,{mark,arrow,motion}={}){
  board.replaceChildren(...squares);
  board.setAttribute('aria-label',arrow?'Tabuleiro com a recomendação do motor':'Tabuleiro');
  if(arrow) drawArrow(board,arrow);
- if(motion&&!matchMedia('(prefers-reduced-motion: reduce)').matches) animateMove(squares,motion);
+ const animate=motion&&!matchMedia('(prefers-reduced-motion: reduce)').matches;
+ if(animate) animateMove(squares,motion);
+ if(mateWinner) markCheckmate(board,squares,cells,mateWinner,animate?moveDuration:0);
+}
+function markCheckmate(board,squares,cells,winner,delay){
+ const kings=winner==='w'?['K','k']:['k','K'];
+ const [winningKing,losingKing]=kings.map(symbol=>squares[cells.indexOf(symbol)]);
+ if(!winningKing||!losingKing) return;
+ for(const [king,role,label] of [[winningKing,'winner','Vencedor'],[losingKing,'loser','Xeque-mate']]){
+   king.classList.add('mate-'+role);
+   king.style.setProperty('--mate-delay',delay+'ms');
+   const halo=document.createElement('span');
+   halo.className='mate-halo';
+   const badge=document.createElement('span');
+   badge.className='mate-label';
+   badge.textContent=label;
+   king.prepend(halo);
+   king.append(badge);
+ }
+ board.setAttribute('aria-label','Xeque-mate. Vitória das '+(winner==='w'?'brancas':'pretas')+'.');
 }
 function drawArrow(board,uci){
  const [from,to]=moveSquares(uci);
@@ -186,7 +214,7 @@ function animateMove(squares,{turn,after,reverse}){
    const animation=moving.animate([
      {transform:'translate('+(origin.left-target.left)+'px,'+(origin.top-target.top)+'px)'},
      {transform:'translate(0,0)'}
-   ],{duration:560,easing:'cubic-bezier(.22,.61,.36,1)'});
+   ],{duration:moveDuration,easing:'cubic-bezier(.22,.61,.36,1)'});
    animation.onfinish=()=>{
      moving.classList.remove('moving');
      if(moving!==icon){
@@ -421,7 +449,8 @@ function renderTurn(motion){
    draw(turn.fen,{arrow:reviews[selected]?.bestUci});
    el('caption').textContent='Posição antes de '+turnLabel(turn);
  }else{
-   draw(positionAfter(selected),{mark:turn?.uci,motion});
+   const mateWinner=turn?.san.endsWith('#')?turn.fen.split(' ')[1]:null;
+   draw(positionAfter(selected),{mark:turn?.uci,motion,mateWinner});
    if(turn) setBoardBadge(turn.uci,reviews[selected]);
    el('caption').textContent=turn?'Lance '+turnLabel(turn):'Posição inicial';
  }
@@ -534,10 +563,12 @@ function tab(photo){
 }
 function photoBoard(updateResult=true){
  showingBest=false;
+ const after=el('which').selectedIndex===1;
+ const mateWinner=after&&photoReview?.played.endsWith('#')?photoReview.mover:null;
  el('caption').textContent=el('which').value;
- draw(positions[el('which').selectedIndex]||'8/8/8/8/8/8/8/8');
+ draw(positions[el('which').selectedIndex]||'8/8/8/8/8/8/8/8',{mateWinner});
  setEvaluation(photoReview);
- if(el('which').selectedIndex===1 && photoReview) setBoardBadge(photoReview.playedUci,photoReview);
+ if(after&&photoReview) setBoardBadge(photoReview.playedUci,photoReview);
  if(updateResult) result(photoReview);
 }
 el('which').onchange=()=>photoBoard();el('gameTab').onclick=()=>tab(false);el('photoTab').onclick=()=>tab(true);el('run').onclick=()=>run();el('demo').onclick=()=>run(true);el('prev').onclick=()=>navigate(selected-1);el('next').onclick=()=>navigate(selected+1);
@@ -565,7 +596,7 @@ el('verifyMove').onclick=async()=>{
    msg('Analisando…');
    const review=await api('/photo-move',{fen,after});
    if(id!==job||positions[0]!==before||positions[1]!==after) return;
-   photoReview=review;
+   photoReview={...review,mover:fen.split(' ')[1]};
    el('which').selectedIndex=1;photoBoard();
    msg('Lance legal identificado.');
  }catch(error){if(id===job)msg(error.message)}
