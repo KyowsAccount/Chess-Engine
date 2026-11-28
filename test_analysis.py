@@ -1,0 +1,48 @@
+import io
+import unittest
+
+import cairosvg
+import chess
+import chess.svg
+from PIL import Image
+
+from app import load_game, photo_move
+from engine import review
+from vision import read_diagram
+
+
+class AnalysisTests(unittest.TestCase):
+    def test_pgn_and_forced_mate(self):
+        game = load_game({"pgn": "1. f3 e5 2. g4 Qh4# 0-1"})
+        self.assertEqual(len(game["turns"]), 4)
+        before, last = game["turns"][-2:]
+        for turn, score, label in [(before, "Sofre mate em 1", "Erro grave"), (last, "Mate em 1", "Melhor")]:
+            result = review(chess.Board(turn["fen"]), chess.Move.from_uci(turn["uci"]))
+            self.assertEqual((result["score"], result["label"]), (score, label))
+
+    def test_stalemate_and_underpromotion(self):
+        for fen, san in [("7k/5K2/8/6Q1/8/8/8/8 w - - 0 1", "Qg6"),
+                         ("7k/P7/1K6/8/8/8/8/8 w - - 0 1", "a8=N")]:
+            board = chess.Board(fen)
+            self.assertEqual(review(board, board.parse_san(san))["score"], 0)
+            self.assertEqual(board.fen(), fen)
+
+    def test_diagrams_both_orientations(self):
+        board = chess.Board()
+        for san in ("d4", "Nf6", "Bg5"):
+            board.push_san(san)
+        for orientation in chess.COLORS:
+            raw = chess.svg.board(board, orientation=orientation, coordinates=False, size=481)
+            image = Image.open(io.BytesIO(cairosvg.svg2png(bytestring=raw.encode())))
+            self.assertEqual(read_diagram(image, not orientation), board.board_fen())
+
+    def test_special_photo_moves(self):
+        for fen, move in [("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "O-O"),
+                          ("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "exd6")]:
+            board = chess.Board(fen)
+            board.push_san(move)
+            self.assertEqual(photo_move({"fen": fen, "after": board.board_fen()})["played"], move)
+
+    def test_no_legal_transition(self):
+        with self.assertRaises(ValueError):
+            photo_move({"fen": chess.STARTING_FEN, "after": chess.Board().board_fen()})

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Estudo de partida</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f3ec;color:#23372f;font:16px/1.45 "DM Sans",system-ui,sans-serif}main{max-width:1100px;margin:auto;padding:28px 24px 60px}header{display:flex;align-items:baseline;justify-content:space-between;border-bottom:1px solid #b6bcb0;padding-bottom:16px}h1,h2{font-family:"Instrument Serif",Georgia,serif;font-weight:500;line-height:1.1}h1{font-size:clamp(32px,5vw,53px);margin:0}h2{font-size:26px;margin:2px 0 16px}nav{display:flex;gap:8px}.layout{display:grid;grid-template-columns:1.05fr 1fr;gap:36px;margin-top:26px}.board{aspect-ratio:1;display:grid;grid-template-columns:repeat(8,1fr);grid-template-rows:repeat(8,1fr);container-type:inline-size;border:5px solid #344e41;border-radius:4px;overflow:hidden}.square{position:relative;display:grid;place-items:center;background:#ece6cc;color:#222;font:normal 10cqw/1 "DejaVu Sans",serif}.dark{background:#81a18a}.mark{box-shadow:inset 0 0 0 100px #f1c24a66}.whitepiece{color:white;text-shadow:0 0 2px black,1px 1px 2px black}.coord{position:absolute;bottom:2px;right:3px;font:600 2.1cqw/1 system-ui;color:#30493d}.controls,nav,.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.controls{margin-top:12px;justify-content:space-between}button,input,textarea,select{font:inherit}button{background:#214938;color:white;border:1px solid transparent;border-radius:5px;cursor:pointer;padding:8px 14px}button.secondary,button[aria-pressed=false]{color:#254434;background:transparent;border:1px solid #97a699}button:disabled{opacity:.5;cursor:default}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #c98c34}input,textarea,select{max-width:100%;border:1px solid #aab3a6;border-radius:4px;background:#fffcf6;color:#20352c;padding:8px}input[type=text],input[type=url],textarea{width:100%}label,summary{display:block;margin:10px 0 5px;font-weight:600}summary{cursor:pointer}details{margin:12px 0}p{margin:9px 0}.note,small{color:#52645a}.result{margin:18px 0;padding:14px 16px;background:#e5ebdd;border-left:4px solid #507b57;white-space:pre-line}#moves{max-height:250px;overflow:auto;display:flex;flex-wrap:wrap;gap:5px;margin-top:12px}#moves button{padding:5px 9px;font-size:14px}#moves button.current{outline:2px solid #b58233}.photo{margin-bottom:12px}.preview{max-width:100%;max-height:230px;touch-action:none;cursor:crosshair;display:block}.status{min-height:1.4em;color:#79501a}[hidden]{display:none!important}@media(max-width:760px){header{align-items:flex-start;gap:14px;flex-direction:column}.layout{grid-template-columns:1fr;gap:20px}main{padding:16px}.board{max-width:520px}}
+</style>
+<main><header><h1>Estudo de partida</h1><nav aria-label="Modo de análise"><button id="gameTab" aria-pressed="true">Partida</button><button id="photoTab" aria-pressed="false">Duas imagens</button></nav></header>
+<div class="layout"><section><div id="board" class="board" role="img" aria-label="Tabuleiro"></div><div class="controls"><button id="prev" class="secondary" aria-label="Lance anterior">←</button><span id="caption">Posição inicial</span><button id="next" class="secondary" aria-label="Próximo lance">→</button></div></section>
+<section><div id="games"><h2>Analisar uma partida</h2><label for="url">Link do Chess.com ou Lichess</label><input type="url" id="url" placeholder="https://lichess.org/…"><details id="pgnBox"><summary>Colar uma partida em PGN</summary><textarea id="pgn" rows="4" placeholder="1. e4 e5 2. Nf3 Nc6"></textarea></details><div class="row"><button id="run">Analisar partida</button><button class="secondary" id="demo">Usar exemplo</button></div><p id="players"></p><div id="moves"></div></div>
+<div id="photos" hidden><h2>Analisar um lance por imagens</h2><p class="note">Use duas vistas de cima do mesmo tabuleiro 2D, antes e depois do lance. Se houver bordas, arraste de um canto do tabuleiro ao canto oposto em cada imagem para recortar.</p>
+<label><input type="checkbox" id="flipped"> Pretas na parte de baixo das imagens</label><div id="uploads"></div><button id="read">Ler peças</button>
+<div id="verify" hidden><p>Confira a leitura no tabuleiro. Para corrigir uma casa, escolha a peça e clique nela.</p><div class="row"><select id="which" aria-label="Imagem para conferir"><option>Antes</option><option>Depois</option></select><select id="brush" aria-label="Peça para correção"></select></div><div class="row"><label>Lado a jogar <select id="side"><option value="w">Brancas</option><option value="b">Pretas</option></select></label><label>Roques <input id="castle" value="-" size="4"></label><label>Alvo en passant <input id="ep" value="-" size="3"></label></div><small>As imagens não registram o histórico. Informe os direitos disponíveis, por exemplo KQkq e e3, ou use o traço.</small><p><button id="verifyMove">Analisar lance confirmado</button></p></div></div>
+<p id="status" class="status" role="status"></p><div id="result" class="result" hidden></div></section></div></main>
+<script>
+'use strict';
+const el=id=>document.getElementById(id), initial='rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR';
+const symbols={K:'♚',Q:'♛',R:'♜',B:'♝',N:'♞',P:'♟',k:'♚',q:'♛',r:'♜',b:'♝',n:'♞',p:'♟'};
+let game=null,reviews=[],selected=-1,mode='game',job=0,images=[null,null],positions=[];
+const expand=fen=>[...fen.split(' ')[0].replaceAll('/','').replace(/[1-8]/g,n=>'.'.repeat(+n))];
+function compress(cells){return Array.from({length:8},(_,r)=>cells.slice(8*r,8*r+8).join('').replace(/\.+/g,x=>String(x.length))).join('/')}
+function draw(fen,move=''){
+ const cells=expand(fen),board=el('board');board.replaceChildren();
+ cells.forEach((p,i)=>{const s=document.createElement('div'),r=i>>3,c=i%8,name='abcdefgh'[c]+(8-r);
+ s.className='square'+((r+c)%2?' dark':'')+(p!=='.'&&p===p.toUpperCase()?' whitepiece':'')+(move.includes(name)?' mark':'');
+ s.textContent=symbols[p]||'';s.title=name+' '+(p==='.'?'vazia':p);
+ if(c===0||r===7){const tiny=document.createElement('span');tiny.className='coord';tiny.textContent=(c===0?8-r:'')+(r===7?'abcdefgh'[c]:'');s.append(tiny)}
+ if(mode==='photo'&&positions.length){s.onclick=()=>{cells[i]=el('brush').value;positions[el('which').selectedIndex]=compress(cells);el('result').hidden=true;draw(compress(cells))}}
+ board.append(s)});
+}
+function msg(s){el('status').textContent=s}
+async function api(path,data){const res=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const obj=await res.json();if(!res.ok)throw Error(obj.error||'Falha na análise');return obj}
+function result(r){el('result').hidden=!r;if(r)el('result').textContent=r.label+' · '+r.played+'\nMelhor lance na posição anterior: '+r.best+'  ·  Avaliação após o lance: '+r.score+(typeof r.score==='number'?' peões':'')+' (para quem jogou).'}
+function show(i){selected=i;const t=game?.turns[i];draw(t?(game.turns[i+1]?.fen||game.end):game?.turns[0]?.fen||initial,t?.uci||'');el('caption').textContent=t?'Lance '+turnLabel(t):'Posição inicial';el('prev').disabled=i<0;el('next').disabled=!game||i+1>=game.turns.length;result(reviews[i]);[...el('moves').children].forEach((b,j)=>b.classList.toggle('current',i===j))}
+function turnLabel(t){const parts=t.fen.split(' ');return parts[5]+(parts[1]==='w'?'. ':'… ')+t.san}
+async function run(demo=false){
+ const id=++job;msg('Carregando partida…');el('run').disabled=true;
+ try{const url=el('url').value.trim(),pgn=el('pgn').value.trim();const g=await api('/game',demo?{pgn:'[White "Brancas"]\n[Black "Pretas"]\n\n1. f3 e5 2. g4 Qh4# 0-1'}:url?{url}:{pgn});if(id!==job)return;
+ game=g;reviews=[];el('players').textContent=g.players;el('moves').replaceChildren();show(-1);
+ g.turns.forEach((t,i)=>{const b=document.createElement('button');b.className='secondary';b.textContent=turnLabel(t);b.onclick=()=>show(i);el('moves').append(b)});
+ for(const [i,t] of g.turns.entries()){if(id!==job)return;msg('Analisando '+(i+1)+' de '+g.turns.length+'…');const r=await api('/review',{fen:g.start,history:g.turns.slice(0,i).map(m=>m.uci),uci:t.uci});if(id!==job)return;reviews[i]=r;el('moves').children[i].textContent=turnLabel(t)+' · '+r.label;if(i===0&&selected<0)show(0);else if(selected===i)result(r)}
+ msg('Análise concluída.');
+ }catch(e){if(id===job)msg(e.message)}finally{if(id===job)el('run').disabled=false}
+}
+function tab(photo){++job;mode=photo?'photo':'game';el('run').disabled=false;msg('');el('games').hidden=photo;el('photos').hidden=!photo;el('gameTab').setAttribute('aria-pressed',!photo);el('photoTab').setAttribute('aria-pressed',photo);el('prev').hidden=el('next').hidden=photo;if(photo){result(null);photoBoard()}else show(selected)}
+function photoBoard(){el('caption').textContent=el('which').value;draw(positions[el('which').selectedIndex]||'8/8/8/8/8/8/8/8')}
+el('which').onchange=photoBoard;el('gameTab').onclick=()=>tab(false);el('photoTab').onclick=()=>tab(true);el('run').onclick=()=>run();el('demo').onclick=()=>run(true);el('prev').onclick=()=>show(selected-1);el('next').onclick=()=>show(selected+1);
+for(const [symbol,title] of Object.entries({'.':'Esvaziar',K:'Rei branco',Q:'Dama branca',R:'Torre branca',B:'Bispo branco',N:'Cavalo branco',P:'Peão branco',k:'Rei preto',q:'Dama preta',r:'Torre preta',b:'Bispo preto',n:'Cavalo preto',p:'Peão preto'})){el('brush').add(new Option(title,symbol))}
+function invalidate(){positions=[];el('verify').hidden=true;result(null);photoBoard()}
+el('flipped').onchange=invalidate;
+['Antes','Depois'].forEach((title,i)=>{
+ const box=document.createElement('div');box.className='photo';box.innerHTML='<label>'+title+' <input type="file" accept="image/*"></label><canvas hidden class="preview"></canvas>';el('uploads').append(box);const file=box.querySelector('input'),c=box.querySelector('canvas'),ctx=c.getContext('2d');let bitmap,crop,start;
+ function paint(){ctx.drawImage(bitmap,0,0,c.width,c.height);if(crop){ctx.strokeStyle='#f6b931';ctx.lineWidth=3;ctx.strokeRect(...crop)}}
+ function point(e){const r=c.getBoundingClientRect();return [Math.max(0,Math.min(c.width,(e.clientX-r.left)*c.width/r.width)),Math.max(0,Math.min(c.height,(e.clientY-r.top)*c.height/r.height))]}
+ file.onchange=async()=>{invalidate();images[i]=null;c.hidden=true;try{if(!file.files[0])return;bitmap=await createImageBitmap(file.files[0]);const scale=Math.min(1,1200/Math.max(bitmap.width,bitmap.height));c.width=Math.round(bitmap.width*scale);c.height=Math.round(bitmap.height*scale);crop=null;c.hidden=false;paint();images[i]=()=>{const [x,y,w,h]=crop||[0,0,c.width,c.height];const out=document.createElement('canvas');out.width=Math.min(640,Math.round(w));out.height=Math.round(h*out.width/w);out.getContext('2d').drawImage(bitmap,x*bitmap.width/c.width,y*bitmap.height/c.height,w*bitmap.width/c.width,h*bitmap.height/c.height,0,0,out.width,out.height);return out.toDataURL('image/png').split(',')[1]}}catch(e){msg('Não foi possível abrir a imagem.')}}
+ c.onpointerdown=e=>{start=point(e);c.setPointerCapture(e.pointerId)};
+ c.onpointermove=e=>{if(!start)return;let [x,y]=point(e);crop=[Math.min(start[0],x),Math.min(start[1],y),Math.abs(x-start[0]),Math.abs(y-start[1])];paint()};
+ c.onpointerup=()=>{start=null;if(crop&&Math.min(crop[2],crop[3])<16)crop=null;paint();invalidate()};
+});
+el('read').onclick=async()=>{try{if(images.some(x=>!x))throw Error('Selecione as duas imagens.');msg('Lendo tabuleiros…');const pair=await Promise.all(images.map(f=>api('/diagram',{image:f(),flipped:el('flipped').checked})));positions=pair.map(p=>p.placement);el('which').selectedIndex=0;el('verify').hidden=false;photoBoard();result(null);msg('Confira as peças identificadas antes de analisar.')}catch(e){msg(e.message)}};
+el('verifyMove').onclick=async()=>{result(null);try{msg('Analisando…');const fen=[positions[0],el('side').value,el('castle').value.trim()||'-',el('ep').value.trim()||'-','0','1'].join(' ');const r=await api('/photo-move',{fen,after:positions[1]});result(r);msg('Lance legal identificado.')}catch(e){msg(e.message)}};
+show(-1);
+</script></html>

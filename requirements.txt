@@ -1,0 +1,4 @@
+chess==1.11.2
+Pillow>=11.3,<14
+CairoSVG>=2.7,<3
+numpy>=1.26,<3

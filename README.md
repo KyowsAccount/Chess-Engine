@@ -1,2 +1,32 @@
 # Chess-Engine
-A Chess Engine made with ChatGPT
+
+Analise partidas de xadrez clássico no navegador. O motor próprio compara o lance jogado com as alternativas legais e mostra a avaliação em peões ou a distância até um mate encontrado.
+
+## Executar
+
+Use Python 3.10 ou posterior com suporte a venv e a biblioteca de sistema Cairo (no Debian/Ubuntu, libcairo2).
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python app.py
+```
+
+Abra o endereço local na porta 8000. O endereço padrão é 127.0.0.1. Em um ambiente de desenvolvimento remoto, use `--host 0.0.0.0` e o encaminhamento de porta do ambiente.
+
+## Analisar
+
+- **Partida** — cole o link público de uma partida concluída do Lichess ou Chess.com. Para usar um PGN, deixe o campo de link vazio e cole a notação em “Colar uma partida em PGN”. O botão “Usar exemplo” demonstra um mate em quatro meios-lances. Selecione um lance para comparar a jogada com a recomendação.
+- **Duas imagens** — envie o tabuleiro antes e depois de um único lance. Para capturas que incluem a página inteira, arraste sobre o quadrado do tabuleiro em cada prévia. Indique a orientação das peças. Após a leitura, confira as duas posições, escolha uma peça e clique numa casa para corrigir. Informe quem joga e, quando pertinentes, os direitos de roque e a casa-alvo en passant. O programa procura uma transição legal entre as duas posições confirmadas.
+
+O reconhecimento usa modelos de peças bidimensionais e funciona melhor com diagramas de cima e peças do estilo Cburnett. Outros temas podem exigir correção. Fotografias em perspectiva e peças físicas não foram validadas. As imagens são processadas pelo servidor da aplicação em memória.
+
+O motor usa busca alfa-beta de três meios-lances e até dois meios-lances adicionais de busca tática. Considera material, posição das peças e fase da partida. Empates de avaliação recebem “Melhor”. Para avaliações comuns, a perda máxima em peões é 0,25 para “Excelente”, 0,60 para “Bom”, 1,20 para “Imprecisão” e 2,50 para “Erro”. Perdas maiores recebem “Erro grave”. Mates têm tratamento separado. A busca curta pode deixar passar táticas e planos profundos.
+
+A importação precisa de acesso HTTPS a lichess.org, www.chess.com e api.chess.com. O Chess.com usa um endpoint de metadados sujeito a mudanças e, quando necessário, o arquivo mensal da API pública. O PGN colado, as imagens e o motor funcionam sem esses serviços.
+
+## Testes
+
+```sh
+.venv/bin/python -m unittest discover -v
+```
