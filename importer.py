@@ -3,6 +3,7 @@
 import datetime
 import json
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -98,25 +99,61 @@ def fetch_pgn(url):
         raise ValueError("Use uma URL HTTPS pública do Lichess ou Chess.com.")
     path = parsed.path.rstrip("/")
     if host in ("lichess.org", "www.lichess.org"):
-        match = re.fullmatch(r"/([A-Za-z0-9]{8})(?:/(?:white|black))?", path)
+        match = re.fullmatch(r"/(?:game/)?([A-Za-z0-9]{8})(?:[A-Za-z0-9]{4})?(?:/(?:white|black))?", path)
         if not match:
             raise ValueError("URL de partida do Lichess inválida.")
         pgn = _get("https://lichess.org/game/export/" + match.group(1), "application/x-chess-pgn")
     elif host in ("chess.com", "www.chess.com"):
-        match = re.fullmatch(r"/(?:game/(live|daily)|(live|daily)/game)/(\d{1,20})", path)
+        match = re.fullmatch(r"/(?:(?:game|analysis/game)/(live|daily)|(live|daily)/game)/(\d{1,20})", path)
         if not match:
             raise ValueError("URL de partida do Chess.com inválida.")
         kind, game_id = match.group(1) or match.group(2), match.group(3)
-        game = _json("https://www.chess.com/callback/" + kind + "/game/" + game_id)
+        query = urllib.parse.parse_qs(parsed.query, max_num_fields=100)
+        names, months = [], []
+        for key in ("username", "user", "player"):
+            for name in query.get(key, [])[:2]:
+                if re.fullmatch(r"[A-Za-z0-9_-]{1,25}", name) and name not in names:
+                    names.append(name)
+        for key in ("date", "month"):
+            for value in query.get(key, [])[:2]:
+                date = re.fullmatch(r"(\d{4})[-.](0[1-9]|1[0-2])(?:[-.]\d{2})?", value)
+                if date:
+                    month = (int(date[1]), int(date[2]))
+                    if month not in months:
+                        months.append(month)
+        try:
+            game = _json("https://www.chess.com/callback/" + kind + "/game/" + game_id)
+        except ValueError:
+            game = {}
         if not isinstance(game, dict):
-            raise ValueError("Dados da partida inválidos.")
+            game = {}
         nested = game.get("game")
         pgn = game.get("pgn") or (nested.get("pgn") if isinstance(nested, dict) else None)
         if not isinstance(pgn, str) or not pgn.strip():
-            names, months = _find_metadata(game)
+            found_names, found_months = _find_metadata(game)
+            names.extend(name for name in found_names if name not in names)
+            months.extend(month for month in found_months if month not in months)
             pgn = None
-            for name in names:
-                for year, month in months:
+            deadline = time.monotonic() + 30
+            for name in names[:2]:
+                candidates = months[:3]
+                if not candidates:
+                    try:
+                        listing = _json(f"https://api.chess.com/pub/player/{name}/games/archives")
+                        archives = listing.get("archives", []) if isinstance(listing, dict) else []
+                        if not isinstance(archives, list):
+                            archives = []
+                        candidates = []
+                        for address in reversed(archives[-24:]):
+                            if isinstance(address, str):
+                                found = re.fullmatch(r"https://api\.chess\.com/pub/player/[A-Za-z0-9_-]{1,25}/games/(\d{4})/(0[1-9]|1[0-2])", address, re.IGNORECASE)
+                                if found:
+                                    candidates.append((int(found[1]), int(found[2])))
+                    except ValueError:
+                        continue
+                for year, month in candidates:
+                    if time.monotonic() >= deadline:
+                        break
                     try:
                         archive = _json(f"https://api.chess.com/pub/player/{name}/games/{year:04d}/{month:02d}")
                     except ValueError:

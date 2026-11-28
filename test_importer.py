@@ -22,6 +22,21 @@ class ImporterTests(unittest.TestCase):
             self.assertEqual(fetch_pgn("https://www.chess.com/game/live/123"), "1. d4 *")
             self.assertIn("/player/player-one/games/2024/01", get.call_args.args[0])
 
+    def test_shared_links_and_query_archive_when_callback_blocked(self):
+        archive = {"games": [{"url": "https://www.chess.com/game/live/123", "pgn": "1. d4 *"}]}
+        with patch("importer._get", side_effect=[ValueError("blocked"), json.dumps(archive)]) as get:
+            self.assertEqual(fetch_pgn("https://www.chess.com/analysis/game/live/123?username=player&date=2024-01-03"), "1. d4 *")
+            self.assertIn("/player/player/games/2024/01", get.call_args.args[0])
+        with patch("importer._get", return_value="1. e4 *") as get:
+            self.assertEqual(fetch_pgn("https://lichess.org/abcdefghABCD/black#5"), "1. e4 *")
+            self.assertIn("/export/abcdefgh", get.call_args.args[0])
+
+    def test_username_only_scans_public_archives(self):
+        listing = {"archives": ["https://api.chess.com/pub/player/player/games/2024/01"]}
+        archive = {"games": [{"url": "https://www.chess.com/game/live/123", "pgn": "1. d4 *"}]}
+        with patch("importer._get", side_effect=[ValueError("blocked"), json.dumps(listing), json.dumps(archive)]):
+            self.assertEqual(fetch_pgn("https://chess.com/game/live/123?user=player"), "1. d4 *")
+
     def test_reject_untrusted_urls(self):
         for url in ("http://lichess.org/abcdefgh", "https://lichess.org.evil.test/abcdefgh", "https://evil.test@lichess.org:444/abcdefgh", "https://chess.com/game/live/not-a-number", "https://lichess.org/game/export/abcdefgh"):
             with self.subTest(url=url), self.assertRaises(ValueError):

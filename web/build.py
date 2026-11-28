@@ -14,12 +14,13 @@ rules = (library / "dist/esm/chess.js").read_text().expandtabs(4).split("\nexpor
 rules = "/*\n" + (library / "LICENSE").read_text() + "\n*/\n" + rules
 samples = {key: base64.b64encode((arr.transpose(1, 2, 0)*255).round().astype("uint8").tobytes()).decode()
            for key, arr in templates().items()}
-worker = rules + "\n" + (root / "web/analysis.js").read_text()
+book = (root / "openings.json").read_text()
+worker = rules + "\nconst openingBook = " + book + ";\n" + "\n" + (root / "web/analysis.js").read_text()
 assets = f'<script id="analysis-code" type="text/plain">{worker}</script>\n'
 assets += f'<script id="piece-samples" type="application/json">{json.dumps(samples)}</script>\n'
 page = (root / "index.html").read_text().replace("<script>", assets + "<script>", 1)
 start = page.index("async function api(")
-page = page[:start] + (root / "web/browser.js").read_text() + page[page.index("function result(", start):]
+page = page[:start] + (root / "web/browser.js").read_text() + page[page.index("const explanations=", start):]
 page = page.replace("fen:g.start,history:g.turns.slice(0,i).map(m=>m.uci)", "fen:t.fen")
 destination = root / "docs/index.html"
 destination.parent.mkdir(exist_ok=True)

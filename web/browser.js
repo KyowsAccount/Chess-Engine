@@ -48,16 +48,65 @@ async function publicResponse(url) {
 }
 
 async function chessComArchive(target, player, year, month) {
-  if (!/^[\w-]{1,25}$/.test(player)) throw Error('Informe um usuário válido do Chess.com.');
+  if (!/^[a-z0-9_-]{1,25}$/i.test(player)) throw Error('Informe um usuário válido do Chess.com.');
   const address = 'https://api.chess.com/pub/player/' + player.toLowerCase() + '/games/' + year + '/' + month;
   const { games } = await (await publicResponse(address)).json();
-  const entry = games?.find(game => {
-    if (typeof game.url !== 'string') return false;
-    const match = chessComGame(new URL(game.url).pathname);
-    return match?.kind === target.kind && match.id === target.id;
+  const entry = Array.isArray(games) && games.find(game => {
+    try {
+      const u = new URL(game.url);
+      const match = /^(www\.)?chess\.com$/.test(u.hostname) && u.protocol === 'https:' && chessComGame(u.pathname);
+      return match && match.kind === target.kind && match.id === target.id;
+    } catch { return false; }
   });
-  if (!entry?.pgn) throw Error('Partida ausente no arquivo');
-  return entry.pgn;
+  return typeof entry?.pgn === 'string' && entry.pgn.trim() ? entry.pgn : null;
+}
+
+function chessComMetadata(data) {
+  const names = [], months = [], stack = [data];
+  let count = 0;
+  while (stack.length && count++ < 10000) {
+    const obj = stack.pop();
+    if (!obj || typeof obj !== 'object') continue;
+    for (const [key, value] of Object.entries(obj)) {
+      if (/^(username|user_name|white|black)$/i.test(key) && typeof value === 'string' && /^[a-z0-9_-]{1,25}$/i.test(value) && !names.includes(value)) names.push(value);
+      if (/time|date/i.test(key)) {
+        let date;
+        if (typeof value === 'number' && Number.isFinite(value)) date = new Date(value < 1e11 ? value * 1000 : value);
+        else if (typeof value === 'string' && /^\d{4}[.-]\d{2}/.test(value)) date = new Date(value.replace(/^(\d{4})\.(\d{2})\.(\d{2})/, '$1-$2-$3'));
+        if (date && !Number.isNaN(date.valueOf())) {
+          const month = date.toISOString().slice(0, 7);
+          if (!months.includes(month)) months.push(month);
+        }
+      }
+      if (value && typeof value === 'object') stack.push(value);
+    }
+  }
+  return { names: names.slice(0, 2), months: months.slice(0, 3) };
+}
+
+async function chessComSearch(target, names, months) {
+  const deadline = Date.now() + 30000;
+  for (const player of names.slice(0, 2)) {
+    if (!/^[a-z0-9_-]{1,25}$/i.test(player)) continue;
+    let candidates = months;
+    if (!candidates.length) {
+      try {
+        const data = await (await publicResponse('https://api.chess.com/pub/player/' + player.toLowerCase() + '/games/archives')).json();
+        candidates = (Array.isArray(data.archives) ? data.archives : []).map(a => {
+          const m = typeof a === 'string' && /^https:\/\/api\.chess\.com\/pub\/player\/[a-z0-9_-]{1,25}\/games\/(\d{4})\/(0[1-9]|1[0-2])$/i.exec(a);
+          return m ? m[1] + '-' + m[2] : null;
+        }).filter(Boolean).reverse().slice(0, 24);
+      } catch { continue; }
+    }
+    for (const month of candidates) {
+      if (Date.now() >= deadline) return null;
+      try {
+        const pgn = await chessComArchive(target, player, month.slice(0, 4), month.slice(5, 7));
+        if (pgn) return pgn;
+      } catch { /* An archive can be unavailable; try the next one. */ }
+    }
+  }
+  return null;
 }
 
 async function publicPgn(link) {
@@ -71,7 +120,9 @@ async function publicPgn(link) {
   if (/^(www\.)?lichess\.org$/.test(url.hostname) && lichess) {
     try {
       const endpoint = 'https://lichess.org/game/export/' + lichess[1] + '?clocks=false&evals=false&literate=false';
-      return await (await publicResponse(endpoint)).text();
+      const pgn = await (await publicResponse(endpoint)).text();
+      if (!pgn.trim()) throw Error('empty');
+      return pgn;
     } catch (error) {
       if (error.message === '404') throw Error('O Lichess não encontrou essa partida. Confira o link.');
       throw Error('O Lichess não respondeu à importação. Você pode abrir o arquivo PGN da partida.');
@@ -81,28 +132,40 @@ async function publicPgn(link) {
   if (!/^(www\.)?chess\.com$/.test(url.hostname) || !target) {
     throw Error('Cole o link de uma partida pública do Lichess ou Chess.com.');
   }
-  const player = el('archivePlayer').value.trim();
-  const month = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(el('archiveMonth').value);
-  if (!archiveHelp.hidden && (player || month)) {
-    if (!player || !month) throw Error('Preencha o usuário e o mês da partida.');
-    try { return await chessComArchive(target, player, month[1], month[2]); }
-    catch { throw Error('Não consegui buscar a partida no arquivo do Chess.com. Confira o usuário e o mês ou abra o PGN.'); }
+  const manualPlayer = el('archivePlayer').value.trim();
+  const manualMonth = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(el('archiveMonth').value);
+  if (!archiveHelp.hidden && (manualPlayer || manualMonth)) {
+    if (!manualPlayer || !manualMonth) throw Error('Preencha o usuário e o mês da partida.');
+    const pgn = await chessComSearch(target, [manualPlayer], [manualMonth[0]]);
+    if (pgn) return pgn;
+    throw Error('Não consegui buscar a partida no arquivo do Chess.com. Confira o usuário e o mês ou abra o PGN.');
   }
+  const names = [], months = [];
+  for (const key of ['username', 'user', 'player']) {
+    const value = url.searchParams.get(key);
+    if (value && /^[a-z0-9_-]{1,25}$/i.test(value) && !names.includes(value)) names.push(value);
+  }
+  for (const key of ['date', 'month']) {
+    const match = /^(\d{4})[-.](0[1-9]|1[0-2])(?:[-.]\d{2})?$/.exec(url.searchParams.get(key) || '');
+    if (match && !months.includes(match[1] + '-' + match[2])) months.push(match[1] + '-' + match[2]);
+  }
+  // The unofficial callback can be blocked by the browser's CORS policy.
   try {
     const endpoint = 'https://www.chess.com/callback/' + target.kind + '/game/' + target.id;
     const meta = await (await publicResponse(endpoint)).json();
     const game = meta.game || meta;
     if (typeof game.pgn === 'string' && game.pgn.trim()) return game.pgn;
-    const headers = game.pgnHeaders || {};
-    const date = /^(\d{4})[.-](0[1-9]|1[0-2])/.exec(headers.EndDate || headers.Date || '');
-    if (date && headers.White) return await chessComArchive(target, headers.White, date[1], date[2]);
-  } catch {
-    // The metadata endpoint may refuse requests from another website.
-  }
+    const found = chessComMetadata(meta);
+    for (const name of found.names) if (!names.includes(name)) names.push(name);
+    for (const month of found.months) if (!months.includes(month)) months.push(month);
+  } catch { /* Continue with any username supplied in the URL. */ }
+  const pgn = await chessComSearch(target, names, months);
+  if (pgn) return pgn;
   archiveHelp.hidden = false;
   archiveHelp.open = true;
-  throw Error('O Chess.com não liberou o acesso direto. Informe o usuário e o mês e tente novamente, ou abra o PGN.');
+  throw Error('Não consegui obter a partida automaticamente. Informe um jogador e o mês em que terminou, ou abra o PGN.');
 }
+
 function tileDescriptor(pixels) {
   const corners=[[],[],[]];
   for(const y0 of [2,42]) for(const x0 of [2,42]) for(let y=y0;y<y0+4;y++) for(let x=x0;x<x0+4;x++) {

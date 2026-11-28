@@ -1,5 +1,10 @@
 """Small deterministic three-ply chess engine. All internal scores favor the mover."""
+import json
+from pathlib import Path
+
 import chess
+
+BOOK = json.loads(Path(__file__).with_name("openings.json").read_text())
 
 VALUE = (0, 100, 320, 330, 500, 900, 20000)
 MATE = 100000
@@ -29,6 +34,15 @@ def evaluate(board):
         for piece in range(chess.PAWN, chess.KING):
             squares = board.pieces_mask(piece, color)
             totals[color] += VALUE[piece]*squares.bit_count() + sum(bonuses[s][piece] for s in chess.scan_forward(squares))
+        if board.pieces_mask(chess.BISHOP, color).bit_count() >= 2:
+            totals[color] += 30
+        pawns = board.pieces_mask(chess.PAWN, color)
+        files = [(pawns & mask).bit_count() for mask in chess.BB_FILES]
+        for file, count in enumerate(files):
+            if count:
+                totals[color] -= 14 * (count - 1)
+                if not any(files[max(0, file-1):file] + files[file+1:file+2]):
+                    totals[color] -= 10 * count
         middle, end = bonuses[board.king(color)][chess.KING:]
         totals[color] += (middle*phase + end*(24-phase))//24
     return totals[board.turn] - totals[not board.turn]
@@ -81,21 +95,33 @@ def search(board, depth, ply, alpha, beta):
     return best
 
 
-def classify(best, played):
+def classify(best, played, *, forced=False, book=False, unique=False, sacrifice=False):
+    if forced:
+        return "Forçado"
+    if book:
+        return "Livro"
+    if best == played and sacrifice and played >= -30:
+        return "Brilhante"
+    if best == played and unique and abs(played) < MATE-1000:
+        return "Ótimo"
+    if best > MATE-1000 and abs(played) < MATE-1000 and played >= -100:
+        return "Falta"
+    if 180 <= best < MATE-1000 and -80 <= played <= 50:
+        return "Falta"
     if best == played:
         return "Melhor"
     if best < -MATE+1000:
         return "Bom"
     if played < -MATE+1000:
-        return "Erro grave"
+        return "Capivarada"
     if best > MATE-1000:
         if played > MATE-1000:
             return "Excelente"
-        return "Erro" if played >= 200 else "Erro grave"
+        return "Erro" if played >= 200 else "Capivarada"
     for limit, label in ((25, "Excelente"), (60, "Bom"), (120, "Imprecisão"), (250, "Erro")):
         if best-played <= limit:
             return label
-    return "Erro grave"
+    return "Capivarada"
 
 
 def review(board, move):
@@ -105,16 +131,28 @@ def review(board, move):
     candidates = ordered(pos, pos.legal_moves)
     candidates.remove(move)
     best_move, best = move, -INFINITY
+    alternative = -INFINITY
+    offered = False
     for candidate in [move, *candidates]:
+        victim = pos.piece_type_at(candidate.to_square) or (chess.PAWN if pos.is_en_passant(candidate) else 0)
+        piece = pos.piece_type_at(candidate.from_square)
         pos.push(candidate)
-        score = -search(pos, 2, 1, -INFINITY, -best)
+        if candidate == move and piece in (chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN):
+            offered = any(reply.to_square == candidate.to_square and
+                          VALUE[piece] - VALUE[victim] - VALUE[pos.piece_type_at(reply.from_square)] >= 150
+                          for reply in pos.generate_legal_captures())
+        score = -search(pos, 2, 1, -INFINITY, min(INFINITY, -best + 150))
         pos.pop()
         if candidate == move:
             played = score
+        if candidate != move:
+            alternative = max(alternative, score)
         if score > best:
             best_move, best = candidate, score
     display = played / 100
     if abs(played) > MATE-1000:
         distance = (MATE-abs(played)+1)//2
         display = f"Mate em {distance}" if played > 0 else f"Sofre mate em {distance}"
-    return {"label": classify(best, played), "played": pos.san(move), "best": pos.san(best_move), "score": display}
+    return {"label": classify(best, played, forced=not candidates,
+                              book=move.uci() in BOOK.get(" ".join(board.fen().split()[:3]), []),
+                              unique=played-alternative >= 150, sacrifice=offered), "played": pos.san(move), "best": pos.san(best_move), "score": display}

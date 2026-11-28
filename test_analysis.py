@@ -16,9 +16,21 @@ class AnalysisTests(unittest.TestCase):
         game = load_game({"pgn": "1. f3 e5 2. g4 Qh4# 0-1"})
         self.assertEqual(len(game["turns"]), 4)
         before, last = game["turns"][-2:]
-        for turn, score, label in [(before, "Sofre mate em 1", "Erro grave"), (last, "Mate em 1", "Melhor")]:
+        for turn, score, label in [(before, "Sofre mate em 1", "Capivarada"), (last, "Mate em 1", "Melhor")]:
             result = review(chess.Board(turn["fen"]), chess.Move.from_uci(turn["uci"]))
             self.assertEqual((result["score"], result["label"]), (score, label))
+
+    def test_special_review_labels(self):
+        cases = [
+            (chess.STARTING_FEN, "e4", "Livro"),
+            ("1q3r1k/6pp/7N/8/2Q5/8/8/K7 w - - 0 1", "Qg8+", "Brilhante"),
+            ("3q2k1/8/8/8/8/8/8/3Q2K1 w - - 0 1", "Qxd8+", "Ótimo"),
+            ("8/8/8/8/8/8/2k5/K6r w - - 0 1", "Ka2", "Forçado"),
+        ]
+        for fen, san, label in cases:
+            with self.subTest(san=san):
+                board = chess.Board(fen)
+                self.assertEqual(review(board, board.parse_san(san))["label"], label)
 
     def test_stalemate_and_underpromotion(self):
         for fen, san in [("7k/5K2/8/6Q1/8/8/8/8 w - - 0 1", "Qg6"),
