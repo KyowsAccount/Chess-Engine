@@ -1,6 +1,5 @@
 // Review annotations on the chess.js 0x88 board. Stockfish supplies the move scores.
 const values = {p:100,n:320,b:330,r:500,q:900,k:20000};
-const mate = 100000;
 function kingSafety(file,rank,phase) {
   const middle=14*(rank===0&&[1,2,6].includes(file))-7*rank-12*[3,4].includes(file);
   const end=10*(Math.min(file,7-file)+Math.min(rank,7-rank))-25;
@@ -60,32 +59,19 @@ function components(pos) {
   }
   return [material,center,attack,defense];
 }
-function label(best,played,forced,book,unique,sacrifice) {
-  if(forced) return 'Forçado';
-  if(book) return 'Livro';
-  if(best===played && sacrifice && played>=-30) return 'Brilhante';
-  if(best===played && unique && Math.abs(played)<99000) return 'Ótimo';
-  if(best>99000 && Math.abs(played)<99000 && played>=-100) return 'Falta';
-  if(best>=180 && best<99000 && played>=-80 && played<=50) return 'Falta';
-  if(best===played) return 'Melhor';
-  if(best < -99000) return 'Bom';
-  if(played < -99000) return 'Capivarada';
-  if(best > 99000) return played>99000?'Excelente':played>=200?'Erro':'Capivarada';
-  const loss=best-played;
-  for(const [limit,name] of [[25,'Excelente'],[60,'Bom'],[120,'Imprecisão'],[250,'Erro']]) {
-    if(loss<=limit) return name;
+function label(loss,isBest,before,runnerUp,forced,sacrifice,mateDistance) {
+  if(isBest) {
+    if(sacrifice && !forced && before>=0.48 && runnerUp<0.90) return 'Brilhante';
+    if(!forced && mateDistance===null && before-runnerUp>=0.18 &&
+       ((runnerUp<=0.25 && before>0.25) || (runnerUp<=0.55 && before>=0.80))) return 'Ótimo';
+    return 'Melhor';
+  }
+  for(const [limit,grade] of [[0.02,'Excelente'],[0.05,'Bom'],[0.10,'Imprecisão'],[0.20,'Erro']]) {
+    if(loss<=limit+1e-9) return grade;
   }
   return 'Capivarada';
 }
-function vectorAfter(pos,pv,perspective) {
-  let pushed=0;
-  try {
-    for(const uci of pv.slice(0,2)) {pos.move(uci);pushed++}
-    return components(pos).map(v=>v*perspective);
-  } finally {
-    while(pushed-->0) pos.undo();
-  }
-}
+function openingKey(fen) {return fen.split(' ').slice(0,4).join(' ')}
 async function reviewMove(pos,uci,position,url) {
   const legal=pos.moves({verbose:true});
   const played=legal.find(m=>m.lan===uci);
@@ -99,28 +85,28 @@ async function reviewMove(pos,uci,position,url) {
   const actual=lines.find(line=>line.pv[0]===uci)||(await analyseUci(position,uci))[0];
   for(const line of new Set([...lines,actual])) {
     pos.move(line.pv[0]);
-    if(pos.isStalemate() || pos.isInsufficientMaterial() || pos._halfMoves>=150) {
-      line.value=0;line.score=0;
+    if(pos.isStalemate() || pos.isInsufficientMaterial() || (!pos.isCheckmate() && (pos._halfMoves>=150 || pos._getPositionCount(pos._hash)>=5))) {
+      line.expectation=0.5;line.score=0;line.mateDistance=null;
     }
     pos.undo();
   }
   const perspective=pos.turn()==='w'?1:-1;
-  let value=Math.min(best.value,actual.value);
-  if(value<best.value && Math.max(Math.abs(value),Math.abs(best.value))<99000) {
-    const total=pv=>vectorAfter(pos,pv,perspective).reduce((sum,x)=>sum+x,0);
-    const correction=Math.max(-12,Math.min(12,Math.round((total(actual.pv)-total(best.pv))/8)));
-    value=Math.min(best.value-1,value+correction);
-  }
-  const book=openingBook[pos.fen().split(' ').slice(0,3).join(' ')]?.includes(uci);
+  const before=best.expectation, after=actual.expectation, loss=Math.max(0,before-after);
   pos.move(uci);
+  const key=openingKey(pos.fen());
   const vector=components(pos).map(v=>v*perspective/100);
   const replies=pos.moves({verbose:true});
   const sacrifice=['n','b','r','q'].includes(played.piece) && replies.some(m=>
     m.to===played.to && m.captured && values[played.piece]-(values[played.captured]||0)-values[m.piece]>=150);
   const reply=replies.find(m=>m.lan===actual.pv[1])?.san;
-  const unique=uci===bestUci && lines.length>1 && best.value-lines[1].value>=150;
-  return {vector,playedUci:uci,played:played.san,bestUci,best:bestMove.san,reply,score:actual.score,
-    label:label(best.value,value,legal.length===1,book,unique,sacrifice)};
+  const forced=legal.length===1;
+  const grade=label(loss,uci===bestUci,before,lines[1]?.expectation??before,forced,sacrifice,actual.mateDistance);
+  return {vector,playedUci:uci,played:played.san,bestUci,best:bestMove.san,reply,score:actual.score,label:grade,
+    loss,forced,book:Object.hasOwn(openingBook,key),opening:openingBook[key]||null,
+    priorWhiteExpectation:perspective===1?before:1-before,whiteExpectation:perspective===1?after:1-after,
+    checkmate:pos.isCheckmate(),whiteMate:actual.mateDistance===null?null:
+      perspective*(actual.mateDistance>0?Math.max(1,actual.mateDistance-1):actual.mateDistance)};
+
 }
 async function handle({id,path,data,stockfishUrl}){
   try {
@@ -130,8 +116,14 @@ async function handle({id,path,data,stockfishUrl}){
       game.loadPgn(data.pgn);
       const history=game.history({verbose:true});
       if(!history.length) throw Error('Cole um PGN com pelo menos um lance.');
-      result={start:history[0].before,end:game.fen(),players:[game.getHeaders().White,game.getHeaders().Black].map(p=>p||'?').join(' × '),
-        turns:history.map(m=>({fen:m.before,uci:m.lan,san:m.san}))};
+      const headers=game.getHeaders(), white=headers.White||'?', black=headers.Black||'?';
+      let opening=openingBook[openingKey(history[0].before)]||null;
+      result={start:history[0].before,end:game.fen(),white,black,players:white+' × '+black,
+        turns:history.map(m=>{
+          opening=openingBook[openingKey(m.after)]||opening;
+          return {fen:m.before,uci:m.lan,san:m.san,opening};
+        })};
+
     } else {
       const pos=new Chess(data.fen);
       const history=data.history||[];

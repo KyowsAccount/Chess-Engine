@@ -4,13 +4,26 @@ function embeddedUrl(id,type) {
   return URL.createObjectURL(new Blob([bytes],{type}));
 }
 const stockfishUrl=embeddedUrl('sf-loader','text/javascript')+'#'+encodeURIComponent(embeddedUrl('sf-wasm','application/wasm'));
-const engine=new Worker(workerUrl), pending=new Map();
-let sequence=0;
-engine.onmessage=({data:{id,result,error}})=>{
-  const task=pending.get(id);
-  pending.delete(id);
-  if(error) task.reject(Error(error)); else task.resolve(result);
-};
+let engine, sequence=0;
+const pending=new Map();
+function cancelReview() {
+  if(engine) engine.terminate();
+  engine=null;
+  for(const task of pending.values()) task.reject(Error('Análise interrompida.'));
+  pending.clear();
+}
+function getEngine() {
+  if(engine) return engine;
+  engine=new Worker(workerUrl);
+  engine.onmessage=({data:{id,result,error}})=>{
+    const task=pending.get(id);
+    if(!task) return;
+    pending.delete(id);
+    if(error) task.reject(Error(error)); else task.resolve(result);
+  };
+  engine.onerror=cancelReview;
+  return engine;
+}
 const archiveHelp = document.createElement('details');
 archiveHelp.hidden = true;
 archiveHelp.innerHTML = `<summary>Buscar no arquivo do Chess.com</summary>
@@ -235,7 +248,7 @@ function tileDescriptor(pixels) {
   const mask=new Uint8Array(48*48);
   let left=48,top=48,right=0,bottom=0,count=0;
   for(let y=3;y<45;y++) for(let x=3;x<45;x++) {
-    if((y<9||y>=39)&&(x<8||x>=40)) continue;
+    if((y<13||y>=35)&&(x<11||x>=37)) continue;
     const i=y*48+x;
     if(bg.some((v,k)=>Math.abs(pixels[i*4+k]-v)>37)) {
       mask[i]=1;count++;left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
@@ -266,7 +279,7 @@ async function diagram(data) {
     let best='.',distance=Infinity;
     if(tile) for(const [symbol,reference] of pieceSamples) {
       const cost=tile.reduce((sum,v,j)=>sum+Math.abs(reference[j]-v),0);
-      if(cost<distance){best=symbol;distance=cost}
+      if(cost<distance){best=symbol[0];distance=cost}
     }
     cells.push(best);
   }
@@ -278,6 +291,6 @@ async function api(path,data) {
   return new Promise((resolve,reject)=>{
     const id=++sequence;
     pending.set(id,{resolve,reject});
-    engine.postMessage({id,path,data,stockfishUrl});
+    getEngine().postMessage({id,path,data,stockfishUrl});
   });
 }

@@ -11,8 +11,11 @@ function discardEngine(error) {
 }
 function command(commands, accept) {
   return new Promise((resolve,reject)=>{
-    const timer=setTimeout(()=>discardEngine(Error('O Stockfish demorou para responder. Tente novamente.')),60000);
-    waiting={accept,resolve,reject,timer};
+    function armTimeout() {
+      clearTimeout(waiting?.timer);
+      return setTimeout(()=>discardEngine(Error('O Stockfish parou de responder. Tente novamente.')),180000);
+    }
+    waiting={accept,resolve,reject,armTimeout,timer:armTimeout()};
     for(const cmd of commands) sfWorker.postMessage(cmd);
   });
 }
@@ -22,6 +25,7 @@ function initialize(url) {
   sfWorker.onerror=()=>discardEngine(Error('Não foi possível iniciar o Stockfish 19 Lite.'));
   sfWorker.onmessage=({data})=>{
     if(typeof data!=='string' || !waiting) return;
+    waiting.timer=waiting.armTimeout();
     const result=waiting.accept(data);
     if(result!==undefined) {
       clearTimeout(waiting.timer);
@@ -30,7 +34,7 @@ function initialize(url) {
     }
   };
   ready=command(['uci'],line=>line==='uciok'?true:undefined)
-    .then(()=>command(['isready'],line=>line==='readyok'?true:undefined));
+    .then(()=>command(['setoption name UCI_ShowWDL value true','isready'],line=>line==='readyok'?true:undefined));
   return ready;
 }
 async function analyseUci(position, onlyMove) {
@@ -38,15 +42,16 @@ async function analyseUci(position, onlyMove) {
   await command([
     'setoption name MultiPV value '+(onlyMove?1:2),
     'position '+position,
-    'go depth 12'+(onlyMove?' searchmoves '+onlyMove:'')
+    'go depth 24'+(onlyMove?' searchmoves '+onlyMove:'')
   ],line=>{
     if(line.startsWith('bestmove ')) return true;
     const score=/\bscore (cp|mate) (-?\d+)\b/.exec(line);
     const pv=/\bpv (.+)$/.exec(line);
-    if(!score || !pv || /\b(lowerbound|upperbound)\b/.test(line)) return;
+    const wdl=/\bwdl (\d+) (\d+) (\d+)\b/.exec(line);
+    if(!wdl || !score || !pv || /\b(lowerbound|upperbound)\b/.test(line)) return;
     const index=Number(/\bmultipv (\d+)/.exec(line)?.[1]||1);
     const n=Number(score[2]), isMate=score[1]==='mate';
-    lines.set(index,{value:isMate?Math.sign(n)*(mate-Math.abs(n)):n,
+    lines.set(index,{expectation:(Number(wdl[1])+Number(wdl[2])/2)/1000,mateDistance:isMate?n:null,
       score:isMate?(n>0?'Mate em ':'Sofre mate em ')+Math.abs(n):n/100,pv:pv[1].trim().split(/\s+/)});
   });
   if(!lines.has(1)) throw Error('O Stockfish não devolveu uma linha válida para a posição.');

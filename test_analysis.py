@@ -1,5 +1,6 @@
 import io
 import unittest
+from unittest.mock import patch
 
 import cairosvg
 import chess
@@ -7,11 +8,32 @@ import chess.svg
 from PIL import Image
 
 from app import load_game, photo_move
-from engine import components, review
+from engine import BOOK, SEARCH_DEPTH, classify, components, opening_key, review
 from vision import read_diagram
 
 
 class AnalysisTests(unittest.TestCase):
+    def setUp(self):
+        # Keep tactical fixtures quick. Production depth is checked separately.
+        override = patch("engine.SEARCH_DEPTH", 12)
+        override.start()
+        self.addCleanup(override.stop)
+
+    def test_production_depth_and_annotation_thresholds(self):
+        self.assertGreaterEqual(SEARCH_DEPTH, 24)
+        for loss, label in ((.02,"Excelente"),(.05,"Bom"),(.10,"Imprecisão"),
+                            (.20,"Erro"),(.201,"Capivarada")):
+            self.assertEqual(classify(loss, False, .80, .50), label)
+        self.assertEqual(classify(0,True,.98,.97), "Melhor")
+        self.assertEqual(classify(0,True,.86,.50), "Ótimo")
+
+    def test_opening_transposition(self):
+        for line in ("d4 d5 c4 e6 Nc3 Nf6", "c4 e6 Nc3 d5 d4 Nf6"):
+            position = chess.Board()
+            for san in line.split():
+                position.push_san(san)
+            self.assertIn("Queen's Gambit", BOOK[opening_key(position)])
+
     def test_pgn_and_forced_mate(self):
         game = load_game({"pgn": "1. f3 e5 2. g4 Qh4# 0-1"})
         self.assertEqual(len(game["turns"]), 4)
@@ -42,10 +64,8 @@ class AnalysisTests(unittest.TestCase):
 
     def test_special_review_labels(self):
         cases = [
-            (chess.STARTING_FEN, "e4", "Livro"),
             ("1q3r1k/6pp/7N/8/2Q5/8/8/K7 w - - 0 1", "Qg8+", "Brilhante"),
-            ("3q2k1/8/8/8/8/8/8/3Q2K1 w - - 0 1", "Qxd8+", "Ótimo"),
-            ("8/8/8/8/8/8/2k5/K6r w - - 0 1", "Ka2", "Forçado"),
+            ("8/8/8/8/8/8/2k5/K6r w - - 0 1", "Ka2", "Melhor"),
         ]
         for fen, san, label in cases:
             with self.subTest(san=san):

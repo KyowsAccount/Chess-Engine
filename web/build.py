@@ -26,6 +26,8 @@ for key, filename in (("sf-loader", "stockfish-19-lite-single.js"), ("sf-wasm", 
 assets += "<!-- Stockfish.js 19.0.1 (GPLv3). Source: https://github.com/nmrugg/stockfish.js/tree/v19.0.1\n"
 assets += (vendor / "Copying.txt").read_text().replace("--", "—") + "\n-->\n"
 page = (root / "index.html").read_text().replace("<script>", assets + "<script>", 1)
+sprite = base64.b64encode((root / "web/pieces.svg").read_bytes()).decode()
+page = page.replace("url(web/pieces.svg)", f"url(data:image/svg+xml;base64,{sprite})")
 start = page.index("async function api(")
 page = page[:start] + (root / "web/browser.js").read_text() + page[page.index("const explanations=", start):]
 

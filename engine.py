@@ -9,7 +9,7 @@ import chess.engine
 BOOK = json.loads(Path(__file__).with_name("openings.json").read_text())
 
 VALUE = (0, 100, 320, 330, 500, 900, 20000)
-MATE = 100000
+SEARCH_DEPTH = 24
 
 
 def king_safety(square, color, phase):
@@ -67,33 +67,24 @@ def components(board):
     return material, center, attack, defense
 
 
-def classify(best, played, *, forced=False, book=False, unique=False, sacrifice=False):
-    if forced:
-        return "Forçado"
-    if book:
-        return "Livro"
-    if best == played and sacrifice and played >= -30:
-        return "Brilhante"
-    if best == played and unique and abs(played) < MATE-1000:
-        return "Ótimo"
-    if best > MATE-1000 and abs(played) < MATE-1000 and played >= -100:
-        return "Falta"
-    if 180 <= best < MATE-1000 and -80 <= played <= 50:
-        return "Falta"
-    if best == played:
+def classify(loss, best_move, best_expectation, runner_up, *, sacrifice=False, forced=False, mate=None):
+    """Loss is in expected game points, all values from the mover's perspective."""
+    if best_move:
+        if sacrifice and not forced and best_expectation >= 0.48 and runner_up < 0.90:
+            return "Brilhante"
+        if not forced and mate is None and best_expectation - runner_up >= 0.18 and (
+            runner_up <= 0.25 < best_expectation or runner_up <= 0.55 and best_expectation >= 0.80
+        ):
+            return "Ótimo"
         return "Melhor"
-    if best < -MATE+1000:
-        return "Bom"
-    if played < -MATE+1000:
-        return "Capivarada"
-    if best > MATE-1000:
-        if played > MATE-1000:
-            return "Excelente"
-        return "Erro" if played >= 200 else "Capivarada"
-    for limit, label in ((25, "Excelente"), (60, "Bom"), (120, "Imprecisão"), (250, "Erro")):
-        if best-played <= limit:
+    for limit, label in ((0.02, "Excelente"), (0.05, "Bom"), (0.10, "Imprecisão"), (0.20, "Erro")):
+        if loss <= limit + 1e-9:
             return label
     return "Capivarada"
+
+
+def opening_key(board):
+    return " ".join(board.fen().split()[:4])
 
 
 def review(board, move):
@@ -103,8 +94,9 @@ def review(board, move):
     if not node:
         raise ValueError("Instale o Node.js para usar o Stockfish no servidor ou abra a versão web.")
     script = Path(__file__).parent / "vendor/stockfish/stockfish-19-lite-single.js"
-    limit = chess.engine.Limit(depth=12)
+    limit = chess.engine.Limit(depth=SEARCH_DEPTH)
     with chess.engine.SimpleEngine.popen_uci([node, str(script)]) as engine:
+        engine.configure({"UCI_ShowWDL": True})
         lines = engine.analyse(board, limit, multipv=2)
         played = next((line for line in lines if line["pv"][0] == move), None)
         if played is None:
@@ -118,25 +110,14 @@ def review(board, move):
         outcome = child.outcome()
         if outcome and outcome.winner is None:
             line["score"] = chess.engine.PovScore(chess.engine.Cp(0), board.turn)
+            line["wdl"] = chess.engine.PovWdl(chess.engine.Wdl(0, 1000, 0), board.turn)
 
-    def numeric(line):
-        return line["score"].pov(board.turn).score(mate_score=MATE)
+    def expectation(line):
+        return line["wdl"].pov(board.turn).expectation()
 
-    def line_vector(line):
-        position = board.copy(stack=False)
-        for step in line["pv"][:2]:
-            position.push(step)
-        return sum(components(position)) * (1 if board.turn else -1)
-
-    best = lines[0]
-    best_move = best["pv"][0]
-    top = numeric(best)
-    value = min(top, numeric(played))
-    # Compare the four factors after each line's strongest reply. Keep this
-    # correction small and preserve Stockfish's best move and all mate scores.
-    if value < top and max(abs(value), abs(top)) < MATE-1000:
-        correction = max(-12, min(12, round((line_vector(played)-line_vector(best))/8)))
-        value = min(top-1, value+correction)
+    best_move = lines[0]["pv"][0]
+    before, after = expectation(lines[0]), expectation(played)
+    loss = max(0, before-after)
     position = board.copy(stack=False)
     victim = position.piece_type_at(move.to_square) or (chess.PAWN if board.is_en_passant(move) else 0)
     piece = position.piece_type_at(move.from_square)
@@ -149,10 +130,16 @@ def review(board, move):
     score = played["score"].pov(board.turn)
     display = score.score()/100 if not score.is_mate() else (
         f"Mate em {score.mate()}" if score.mate() > 0 else f"Sofre mate em {abs(score.mate())}")
-    label = classify(top, value, forced=board.legal_moves.count()==1,
-                     book=move.uci() in BOOK.get(" ".join(board.fen().split()[:3]), []),
-                     unique=move==best_move and len(lines)>1 and top-numeric(lines[1])>=150,
-                     sacrifice=offered)
-    return {"vector": vector, "label": label, "played": board.san(move), "playedUci": move.uci(),
+    forced = board.legal_moves.count() == 1
+    runner_up = expectation(lines[1]) if len(lines)>1 else before
+    label = classify(loss, move==best_move, before, runner_up,
+                     forced=forced, sacrifice=offered, mate=score.mate())
+    key = opening_key(position)
+    return {"loss": loss, "book": key in BOOK, "opening": BOOK.get(key), "forced": forced,
+            "priorWhiteExpectation": before if board.turn else 1-before,
+            "whiteExpectation": after if board.turn else 1-after,
+            "checkmate": position.is_checkmate(),
+            "whiteMate": perspective * (max(1, score.mate()-1) if score.mate()>0 else score.mate()) if score.is_mate() else None,
+            "vector": vector, "label": label, "played": board.san(move), "playedUci": move.uci(),
             "best": board.san(best_move), "bestUci": best_move.uci(), "score": display,
             "reply": position.san(played["pv"][1]) if len(played["pv"])>1 else None}

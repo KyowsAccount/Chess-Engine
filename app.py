@@ -10,7 +10,7 @@ import chess
 import chess.pgn
 from PIL import Image, UnidentifiedImageError
 
-from engine import review
+from engine import BOOK, opening_key, review
 from importer import fetch_pgn
 from vision import read_diagram
 
@@ -24,10 +24,13 @@ def load_game(data):
     if type(board) is not chess.Board or board.chess960 or not board.is_valid():
         raise ValueError("A análise aceita partidas de xadrez clássico.")
     turns = []
+    opening = BOOK.get(opening_key(board))
     for move in game.mainline_moves():
         turns.append({"fen": board.fen(), "uci": move.uci(), "san": board.san(move)})
         board.push(move)
-    return {"turns": turns, "start": game.board().fen(), "end": board.fen(),
+        opening = BOOK.get(opening_key(board)) or opening
+        turns[-1]["opening"] = opening
+    return {"white": game.headers.get("White","?"), "black": game.headers.get("Black","?"), "turns": turns, "start": game.board().fen(), "end": board.fen(),
             "players": " × ".join(game.headers.get(key, "?") for key in ("White", "Black"))}
 
 
@@ -74,6 +77,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/":
             self.reply(200, Path(__file__).with_name("index.html").read_bytes(), "text/html; charset=utf-8")
+        elif self.path == "/web/pieces.svg":
+            self.reply(200, Path(__file__).with_name("web").joinpath("pieces.svg").read_bytes(), "image/svg+xml")
         else:
             self.send_error(404)
 
