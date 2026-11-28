@@ -6,33 +6,102 @@ engine.onmessage=({data:{id,result,error}})=>{
   pending.delete(id);
   if(error) task.reject(Error(error)); else task.resolve(result);
 };
-async function publicPgn(link) {
-  const url=new URL(link);
-  if(url.protocol!=='https:') throw Error('Use um link HTTPS de uma partida pública.');
-  const lichess=/^\/([a-z0-9]{8})(?:[a-z0-9]{4})?(?:\/(?:black|white))?\/?$/i.exec(url.pathname);
-  const chesscom=/^\/game\/(live|daily)\/(\d+)\/?$/.exec(url.pathname);
-  const get=async url=>{
-    const r=await fetch(url,{credentials:'omit',signal:AbortSignal.timeout(15000)});
-    if(!r.ok) throw Error('Partida indisponível');
-    return r;
-  };
+const archiveHelp = document.createElement('details');
+archiveHelp.hidden = true;
+archiveHelp.innerHTML = `<summary>Buscar no arquivo do Chess.com</summary>
+  <label for="archivePlayer">Usuário de um dos jogadores</label>
+  <input id="archivePlayer" type="text" maxlength="25" autocomplete="off">
+  <label for="archiveMonth">Mês em que a partida terminou</label>
+  <input id="archiveMonth" type="month">`;
+el('url').after(archiveHelp);
+const pgnFile = document.createElement('input');
+pgnFile.type = 'file';
+pgnFile.accept = '.pgn,text/plain,application/x-chess-pgn';
+pgnFile.setAttribute('aria-label', 'Abrir arquivo PGN');
+el('pgnBox').append(pgnFile);
+pgnFile.onchange = async () => {
+  const file = pgnFile.files[0];
+  if (!file) return;
   try {
-    if(/^(www\.)?lichess\.org$/.test(url.hostname)&&lichess) return await (await get('https://lichess.org/game/export/'+lichess[1])).text();
-    if(/^(www\.)?chess\.com$/.test(url.hostname)&&chesscom) {
-      const [,kind,id]=chesscom;
-      const meta=await (await get('https://www.chess.com/callback/'+kind+'/game/'+id)).json();
-      const g=meta.game||meta;
-      if(typeof g.pgn==='string') return g.pgn;
-      const h=g.pgnHeaders||{}, month=/^(\d{4})[.-](\d{2})/.exec(h.EndDate||h.Date||'');
-      if(month && h.White) {
-        const archive=await (await get('https://api.chess.com/pub/player/'+encodeURIComponent(h.White)+'/games/'+month[1]+'/'+month[2])).json();
-        const entry=archive.games.find(g=>new URL(g.url).pathname==='/game/'+kind+'/'+id);
-        if(entry) return entry.pgn;
-      }
-      throw Error('PGN indisponível');
+    if (file.size > 2_000_000) throw Error('Escolha um arquivo PGN de até 2 MB.');
+    el('pgn').value = await file.text();
+    await run(false, true);
+  } catch (error) { msg(error.message); }
+  finally { pgnFile.value = ''; }
+};
+const pgnButton = document.createElement('button');
+pgnButton.className = 'secondary';
+pgnButton.textContent = 'Analisar PGN';
+pgnButton.onclick = () => run(false, true);
+el('pgnBox').append(pgnButton);
+el('url').addEventListener('input', () => { archiveHelp.hidden = true; });
+
+function chessComGame(path) {
+  const match = /^\/(?:(?:game|analysis\/game)\/(live|daily)|(live|daily)\/game)\/(\d{1,20})\/?$/.exec(path);
+  return match ? { kind: match[1] || match[2], id: match[3] } : null;
+}
+
+async function publicResponse(url) {
+  const response = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(10000) });
+  if (!response.ok) throw Error(String(response.status));
+  return response;
+}
+
+async function chessComArchive(target, player, year, month) {
+  if (!/^[\w-]{1,25}$/.test(player)) throw Error('Informe um usuário válido do Chess.com.');
+  const address = 'https://api.chess.com/pub/player/' + player.toLowerCase() + '/games/' + year + '/' + month;
+  const { games } = await (await publicResponse(address)).json();
+  const entry = games?.find(game => {
+    if (typeof game.url !== 'string') return false;
+    const match = chessComGame(new URL(game.url).pathname);
+    return match?.kind === target.kind && match.id === target.id;
+  });
+  if (!entry?.pgn) throw Error('Partida ausente no arquivo');
+  return entry.pgn;
+}
+
+async function publicPgn(link) {
+  let url;
+  try { url = new URL(link.includes('://') ? link : 'https://' + link); }
+  catch { throw Error('Cole um link válido de uma partida.'); }
+  if (url.protocol !== 'https:' || url.username || url.password || url.port) {
+    throw Error('Use o link HTTPS de uma partida pública.');
+  }
+  const lichess = /^\/(?:game\/)?([a-z0-9]{8})(?:[a-z0-9]{4})?(?:\/(?:black|white))?\/?$/i.exec(url.pathname);
+  if (/^(www\.)?lichess\.org$/.test(url.hostname) && lichess) {
+    try {
+      const endpoint = 'https://lichess.org/game/export/' + lichess[1] + '?clocks=false&evals=false&literate=false';
+      return await (await publicResponse(endpoint)).text();
+    } catch (error) {
+      if (error.message === '404') throw Error('O Lichess não encontrou essa partida. Confira o link.');
+      throw Error('O Lichess não respondeu à importação. Você pode abrir o arquivo PGN da partida.');
     }
-  } catch {throw Error('O site de origem não disponibilizou a partida. Apague o link e cole o PGN exportado.')}
-  throw Error('Cole o link de uma partida pública do Lichess ou Chess.com.');
+  }
+  const target = chessComGame(url.pathname);
+  if (!/^(www\.)?chess\.com$/.test(url.hostname) || !target) {
+    throw Error('Cole o link de uma partida pública do Lichess ou Chess.com.');
+  }
+  const player = el('archivePlayer').value.trim();
+  const month = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(el('archiveMonth').value);
+  if (!archiveHelp.hidden && (player || month)) {
+    if (!player || !month) throw Error('Preencha o usuário e o mês da partida.');
+    try { return await chessComArchive(target, player, month[1], month[2]); }
+    catch { throw Error('Não consegui buscar a partida no arquivo do Chess.com. Confira o usuário e o mês ou abra o PGN.'); }
+  }
+  try {
+    const endpoint = 'https://www.chess.com/callback/' + target.kind + '/game/' + target.id;
+    const meta = await (await publicResponse(endpoint)).json();
+    const game = meta.game || meta;
+    if (typeof game.pgn === 'string' && game.pgn.trim()) return game.pgn;
+    const headers = game.pgnHeaders || {};
+    const date = /^(\d{4})[.-](0[1-9]|1[0-2])/.exec(headers.EndDate || headers.Date || '');
+    if (date && headers.White) return await chessComArchive(target, headers.White, date[1], date[2]);
+  } catch {
+    // The metadata endpoint may refuse requests from another website.
+  }
+  archiveHelp.hidden = false;
+  archiveHelp.open = true;
+  throw Error('O Chess.com não liberou o acesso direto. Informe o usuário e o mês e tente novamente, ou abra o PGN.');
 }
 function tileDescriptor(pixels) {
   const corners=[[],[],[]];

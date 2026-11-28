@@ -32,14 +32,14 @@ async function api(path,data){const res=await fetch(path,{method:'POST',headers:
 function result(r){el('result').hidden=!r;if(r)el('result').textContent=r.label+' · '+r.played+'\nMelhor lance na posição anterior: '+r.best+'  ·  Avaliação após o lance: '+r.score+(typeof r.score==='number'?' peões':'')+' (para quem jogou).'}
 function show(i){selected=i;const t=game?.turns[i];draw(t?(game.turns[i+1]?.fen||game.end):game?.turns[0]?.fen||initial,t?.uci||'');el('caption').textContent=t?'Lance '+turnLabel(t):'Posição inicial';el('prev').disabled=i<0;el('next').disabled=!game||i+1>=game.turns.length;result(reviews[i]);[...el('moves').children].forEach((b,j)=>b.classList.toggle('current',i===j))}
 function turnLabel(t){const parts=t.fen.split(' ');return parts[5]+(parts[1]==='w'?'. ':'… ')+t.san}
-async function run(demo=false){
+async function run(demo=false, usePgn=false){
  const id=++job;msg('Carregando partida…');el('run').disabled=true;
- try{const url=el('url').value.trim(),pgn=el('pgn').value.trim();const g=await api('/game',demo?{pgn:'[White "Brancas"]\n[Black "Pretas"]\n\n1. f3 e5 2. g4 Qh4# 0-1'}:url?{url}:{pgn});if(id!==job)return;
+ try{const url=el('url').value.trim(),pgn=el('pgn').value.trim();const g=await api('/game',demo?{pgn:'[White "Brancas"]\n[Black "Pretas"]\n\n1. f3 e5 2. g4 Qh4# 0-1'}:url&&!usePgn?{url}:{pgn});if(id!==job)return;
  game=g;reviews=[];el('players').textContent=g.players;el('moves').replaceChildren();show(-1);
  g.turns.forEach((t,i)=>{const b=document.createElement('button');b.className='secondary';b.textContent=turnLabel(t);b.onclick=()=>show(i);el('moves').append(b)});
  for(const [i,t] of g.turns.entries()){if(id!==job)return;msg('Analisando '+(i+1)+' de '+g.turns.length+'…');const r=await api('/review',{fen:g.start,history:g.turns.slice(0,i).map(m=>m.uci),uci:t.uci});if(id!==job)return;reviews[i]=r;el('moves').children[i].textContent=turnLabel(t)+' · '+r.label;if(i===0&&selected<0)show(0);else if(selected===i)result(r)}
  msg('Análise concluída.');
- }catch(e){if(id===job)msg(e.message)}finally{if(id===job)el('run').disabled=false}
+ }catch(e){if(id===job){el('pgnBox').open=true;msg(e.message)}}finally{if(id===job)el('run').disabled=false}
 }
 function tab(photo){++job;mode=photo?'photo':'game';el('run').disabled=false;msg('');el('games').hidden=photo;el('photos').hidden=!photo;el('gameTab').setAttribute('aria-pressed',!photo);el('photoTab').setAttribute('aria-pressed',photo);el('prev').hidden=el('next').hidden=photo;if(photo){result(null);photoBoard()}else show(selected)}
 function photoBoard(){el('caption').textContent=el('which').value;draw(positions[el('which').selectedIndex]||'8/8/8/8/8/8/8/8')}
