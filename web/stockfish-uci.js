@@ -26,7 +26,13 @@ function initialize(url) {
   sfWorker.onmessage=({data})=>{
     if(typeof data!=='string' || !waiting) return;
     waiting.timer=waiting.armTimeout();
-    const result=waiting.accept(data);
+    let result;
+    try {
+      result=waiting.accept(data);
+    } catch(error) {
+      discardEngine(error);
+      return;
+    }
     if(result!==undefined) {
       clearTimeout(waiting.timer);
       waiting.resolve(result);
@@ -41,8 +47,9 @@ function initialize(url) {
 function advantage(cp) {
   return 1/(1+Math.exp(-0.00368208*cp));
 }
-async function analyseUci(position, depth, moves=[]) {
+async function analyseUci(position, depth, count, moves, inspect, stopIfStable) {
   const lines=new Map();
+  let stopRequested=false;
   let bestMove;
   await command([
     'setoption name MultiPV value 2',
@@ -61,15 +68,24 @@ async function analyseUci(position, depth, moves=[]) {
     const n=Number(score[2]), isMate=score[1]==='mate';
     const lineDepth=Number(reached[1]);
     if(!lines.has(lineDepth)) lines.set(lineDepth,new Map());
-    lines.get(lineDepth).set(index,{
+    const batch=lines.get(lineDepth);
+    const variation={
       depth:lineDepth, expectation:isMate?Number(n>0):advantage(n),mateDistance:isMate?n:null,
-      score:isMate?(n>0?'Mate em ':'Sofre mate em ')+Math.abs(n):n/100,pv:pv[1].trim().split(/\s+/)
-    });
+      cp:isMate?null:n, score:isMate?(n>0?'Mate em ':'Sofre mate em ')+Math.abs(n):n/100,
+      pv:pv[1].trim().split(/\s+/)
+    };
+    inspect(variation);
+    batch.set(index,variation);
+    if(!stopRequested && stopIfStable && batch.size===count &&
+       stopIfStable(lineDepth,[batch.get(1),batch.get(2)])){
+      stopRequested=true;
+      sfWorker.postMessage('stop');
+    }
   });
   for(const reached of [...lines.keys()].sort((a,b)=>b-a)){
     const batch=lines.get(reached);
-    if(batch.get(1)?.pv[0]===bestMove && (batch.has(2)||![...lines.values()].some(row=>row.has(2)))){
-      return [...batch.values()].sort((a,b)=>Number(b.pv[0]===bestMove)-Number(a.pv[0]===bestMove));
+    if(batch.get(1)?.pv[0]===bestMove && batch.size===count){
+      return count===1?[batch.get(1)]:[batch.get(1),batch.get(2)];
     }
   }
   throw Error('A busca terminou sem variantes comparáveis. Tente analisar novamente.');

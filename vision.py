@@ -44,7 +44,7 @@ def templates():
         bg.alpha_composite(piece)
         examples[symbol] = descriptor(bg)
         angular = sprite.crop((index*48, 0, (index+1)*48, 48))
-        for suffix, color in (("light", "#eeeed2"), ("dark", "#69923e")):
+        for suffix, color in (("light", "#eeeed2"), ("dark", "#73934f"), ("classic", "#69923e")):
             tile = Image.new("RGBA", (48, 48), color)
             tile.alpha_composite(angular.resize((43, 43), Image.Resampling.LANCZOS), (2, 2))
             examples[symbol+suffix] = descriptor(tile)

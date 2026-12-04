@@ -1,37 +1,10 @@
 # Chess-Engine
 
-Analise partidas de xadrez clássico no navegador. O Stockfish 19 Lite compara o lance jogado com as alternativas legais e mostra a avaliação em peões ou a distância até um mate encontrado.
+Analise partidas de xadrez clássico no navegador. O Stockfish 19 Lite compara duas variantes em uma busca contínua em WebAssembly. Nas iterações 16 e 20, a revisão verifica se o melhor lance continua o mesmo e se a jogada está entre as duas primeiras. Em posições equilibradas, pode encerrar a partir de 20 quando a perda é de até 1,2 ponto no índice e a diferença entre as duas opções fica abaixo de 10 pontos nas duas iterações. A interface informa a profundidade da última rodada válida. Sacrifícios detectados, linhas de mate e posições que falham nesses critérios seguem até 24. Quando o lance fica fora das duas variantes finais, o motor coloca o favorito e o lance jogado na mesma busca para compará-los diretamente.
 
-## Abrir no navegador
+Em dispositivos compatíveis, o navegador analisa até dois lances simultaneamente e mostra os resultados na ordem da partida. Ao reabrir uma partida na mesma aba, o site reutiliza até 512 avaliações concluídas com o mesmo histórico de lances.
 
-A versão web contém o motor, a interface e a leitura de tabuleiros em um único arquivo. [Abrir a versão web](https://kyowsaccount.github.io/Chess-Engine/). Também é possível [baixar o HTML](https://github.com/KyowsAccount/Chess-Engine/raw/refs/heads/main/docs/index.html) e abri-lo no Edge ou Chrome. Clique em **Usar exemplo** para testar. PGN e imagens são analisados no próprio navegador. A importação por link depende das permissões de acesso do site da partida.
-
-## Executar a versão Python
-
-Use Python 3.10 ou posterior com suporte a venv, Node.js 20 ou posterior para executar o motor e a biblioteca de sistema Cairo (no Debian/Ubuntu, libcairo2).
-
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python app.py
-```
-
-Abra o endereço local na porta 8000. O endereço padrão é 127.0.0.1. Em um ambiente de desenvolvimento remoto, use `--host 0.0.0.0` e o encaminhamento de porta do ambiente.
-
-## Analisar
-
-- **Partida** — cole o link público de uma partida concluída do Lichess ou Chess.com. Para usar um PGN, deixe o campo de link vazio e cole a notação em “Colar uma partida em PGN”. O botão **Usar exemplo** abre um sacrifício de dama seguido de mate. Clique em um lance da tabela ou em um ponto do gráfico para rever a posição. Use ▶ para reproduzir a partida e **Ver melhor lance** para mostrar a seta do motor na posição anterior.
-- **Duas imagens** — envie o tabuleiro antes e depois de um único lance. Para capturas que incluem a página inteira, arraste sobre o quadrado do tabuleiro em cada prévia. Indique a orientação das peças. Após a leitura, confira as duas posições, escolha uma peça e clique numa casa para corrigir. Informe quem joga e, quando pertinentes, os direitos de roque e a casa-alvo en passant. O programa procura uma transição legal entre as duas posições confirmadas.
-
-O reconhecimento usa modelos de peças bidimensionais e funciona melhor com diagramas de cima e as peças do site ou do estilo Cburnett. Outros temas podem exigir correção. Fotografias em perspectiva e peças físicas não foram validadas. No GitHub Pages, a leitura acontece no navegador. Na versão Python, o servidor local processa as imagens em memória.
-
-### Como o motor avalia um lance
-
-O Stockfish 19 Lite compara duas variantes em WebAssembly. Nas profundidades 16 e 20, a revisão verifica se o melhor lance continua o mesmo e se a jogada está entre as duas primeiras. Em posições com índice entre 35% e 65%, ela pode terminar em 20 quando a perda é de até 1,2 ponto percentual e a diferença entre as duas opções fica abaixo de 10 pontos nas duas buscas. Sacrifícios detectados, linhas de mate e posições que falham nesses critérios seguem até 24. Quando o lance fica fora das duas variantes finais, o motor coloca o favorito e o lance jogado na mesma busca para compará-los diretamente.
-
-Ao reabrir uma partida na mesma aba, o site reutiliza até 512 avaliações concluídas com o mesmo histórico de lances.
-
-A barra e o gráfico usam o índice do Lichess para converter a avaliação do Stockfish em uma escala de 0 a 100. Uma avaliação de zero vale 50%. A curva leva em conta que perder um peão em uma posição equilibrada costuma importar mais do que perder um peão com uma dama de vantagem. O índice estima a vantagem prática da posição. A classificação mede a diferença entre os índices do melhor lance e da jogada, do ponto de vista do jogador.
+A barra e o gráfico mostram a avaliação do Stockfish do ponto de vista das brancas, em peões. Por exemplo, +1 indica vantagem para as brancas e −1 indica vantagem para as pretas. A cor de cada lado ocupa mais espaço conforme sua vantagem aumenta. A barra indica com `M` um mate encontrado, com `#` um xeque-mate já executado e com `V` uma vitória confirmada pela base Syzygy. Para classificar cada lance, a revisão converte a avaliação em um índice inspirado na curva do Lichess e mede a queda em relação ao melhor lance.
 
 Quando restam até sete peças, o site pode consultar a posição em FEN no serviço Syzygy do Lichess. Para posições elegíveis, a base confirma vitória, empate ou derrota com jogo perfeito e compara o resultado das alternativas. Se o serviço estiver indisponível, o Stockfish conclui a revisão localmente. A posição consultada não inclui o PGN nem os nomes dos jogadores. [Base de finais](https://github.com/lichess-org/lila-tablebase)
 
@@ -67,6 +40,8 @@ Para ativar uma vez, [baixe a extensão](https://kyowsaccount.github.io/Chess-En
 As peças angulares foram desenhadas para este projeto. O leitor de imagens também reconhece modelos de Colin M. L. Burnett (Cburnett), distribuídos com python-chess sob a licença CC BY-SA 3.0. [Licença dos modelos](https://creativecommons.org/licenses/by-sa/3.0/)
 
 Os tempos medidos por lance e as divergências encontradas estão no [comparativo com partidas reais](REVIEW-BENCHMARK.md).
+
+O [mapa do código](CODE-MAP.md) mostra o caminho da interface até a avaliação e contém os arquivos gerados pelo Graphify.
 
 ## Testes
 

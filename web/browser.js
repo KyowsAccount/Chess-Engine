@@ -4,18 +4,19 @@ function embeddedUrl(id,type) {
   return URL.createObjectURL(new Blob([bytes],{type}));
 }
 const stockfishUrl=embeddedUrl('sf-loader','text/javascript')+'#'+encodeURIComponent(embeddedUrl('sf-wasm','application/wasm'));
-let engine, sequence=0;
+let sequence=0;
+const engines=[];
+const reviewConcurrency=navigator.hardwareConcurrency>=4 && (navigator.deviceMemory ?? 4)>=4?2:1;
 const pending=new Map();
 const reviewedMoves=new Map();
 function cancelReview() {
-  if(engine) engine.terminate();
-  engine=null;
+  for(const engine of engines.splice(0)) engine?.terminate();
   for(const task of pending.values()) task.reject(Error('Análise interrompida.'));
   pending.clear();
 }
-function getEngine() {
-  if(engine) return engine;
-  engine=new Worker(workerUrl);
+function getEngine(lane) {
+  if(engines[lane]) return engines[lane];
+  const engine=engines[lane]=new Worker(workerUrl);
   engine.onmessage=({data:{id,result,error}})=>{
     const task=pending.get(id);
     if(!task) return;
@@ -286,7 +287,7 @@ async function diagram(data) {
   }
   return {placement:compress(data.flipped?cells.reverse():cells)};
 }
-async function api(path,data) {
+async function api(path,data,lane=0) {
   if(path==='/diagram') return diagram(data);
   if(path==='/game'&&data.url) data={pgn:await publicPgn(data.url)};
   // The complete history distinguishes repetitions and fifty-move claims.
@@ -295,7 +296,7 @@ async function api(path,data) {
   const result=await new Promise((resolve,reject)=>{
     const id=++sequence;
     pending.set(id,{resolve,reject});
-    getEngine().postMessage({id,path,data,stockfishUrl});
+    getEngine(lane).postMessage({id,path,data,stockfishUrl});
   });
   if(key){
     if(reviewedMoves.size>=512) reviewedMoves.delete(reviewedMoves.keys().next().value);

@@ -1,22 +1,22 @@
 <!doctype html>
 <html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Estudo de partida</title>
+<title>Revisão de partida · Chess Engine</title>
 <style>
 * {box-sizing:border-box}
-:root {color-scheme:dark;--bg:#4b4847;--panel:#2c2b29;--line:#5e5954;--text:#f5f2eb;--muted:#d0c9be;--green:#69923e}
-body {margin:0;background:var(--bg);color:var(--text);font:16px/1.5 "Inter","Segoe UI",sans-serif}
-main {max-width:1210px;margin:auto;padding:30px clamp(14px,3vw,44px) 58px}
+:root {color-scheme:dark;--bg:#232621;--panel:#2d312a;--line:#444b3d;--text:#f7f4e9;--muted:#c3c9b8;--green:#8eb75d;--ink:#141811}
+body {margin:0;background:radial-gradient(ellipse at 12% 0%,#363b30,var(--bg) 62%);min-height:100vh;color:var(--text);font:15px/1.5 "Inter","Segoe UI",sans-serif}
+main {max-width:1270px;margin:auto;padding:26px clamp(14px,3vw,40px) 45px}
 header,.controls,.row,nav {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-header {justify-content:space-between;padding-bottom:22px;border-bottom:1px solid var(--line)}
+header {justify-content:space-between;padding-bottom:20px;border-bottom:1px solid var(--line)}
 h1,h2 {line-height:1.15;letter-spacing:-.045em;margin:0}
-h1 {font-weight:650;font-size:clamp(28px,4vw,44px)}
+h1 {font-weight:710;font-size:clamp(27px,4vw,42px)}
 h2 {font-size:25px;margin-bottom:16px}
-.layout {display:grid;grid-template-columns:1.12fr 1fr;align-items:start;gap:clamp(16px,3vw,40px);margin-top:26px}
+.layout {display:grid;grid-template-columns:minmax(0,1.34fr) minmax(0,1fr);align-items:start;gap:clamp(17px,3vw,32px);margin-top:20px}
 .layout>section {min-width:0}
-.layout>section+section {background:var(--panel);padding:clamp(16px,2vw,26px);border:1px solid var(--line);border-radius:16px}
+.layout>section+section {background:var(--panel);padding:clamp(15px,2vw,23px);border:1px solid var(--line);border-radius:16px;box-shadow:0 15px 35px #10140e33}
 .board {position:relative;aspect-ratio:1;display:grid;grid-template:repeat(8,minmax(0,1fr))/repeat(8,minmax(0,1fr));border-radius:6px;overflow:hidden;container-type:inline-size;box-shadow:0 8px 32px #0004}
 .square {position:relative;display:grid;place-items:center;background:#eeeed2;color:#476437}
-.square.dark {background:var(--green);color:#f5f5df}
+.square.dark {background:#73934f;color:#fbf8e7}
 .square.mark {background:#f2e89c}
 .square.dark.mark {background:#b0ba66;color:#253919}
 .piece {display:block;width:89%;aspect-ratio:1;background-image:url(web/pieces.svg);background-size:1200% 100%;pointer-events:none;filter:drop-shadow(0 1px 1px #17301c44)}
@@ -26,14 +26,15 @@ h2 {font-size:25px;margin-bottom:16px}
 .coord {position:absolute;font:700 clamp(9px,2.2cqw,15px)/1 "Segoe UI",sans-serif;pointer-events:none;z-index:1}
 .best-arrow {position:absolute;z-index:3;height:5.2cqw;pointer-events:none;transform-origin:left center;background:#9cc64ce5;clip-path:polygon(0 32%,calc(100% - 3.6cqw) 32%,calc(100% - 3.6cqw) 0,100% 50%,calc(100% - 3.6cqw) 100%,calc(100% - 3.6cqw) 68%,0 68%)}
 .rank {top:4%;left:5%}.file {bottom:3%;right:5%}
-.board-frame {display:grid;grid-template-columns:clamp(22px,4.4vw,32px) minmax(0,1fr);gap:8px;max-width:600px}
-.player {display:flex;align-items:center;gap:8px;margin-inline-start:clamp(30px,5vw,40px);min-height:31px;font-size:15px;font-weight:650;overflow-wrap:anywhere}
+.board-frame {display:grid;grid-template-columns:clamp(26px,4.4vw,43px) minmax(0,1fr);gap:8px}
+.player {display:flex;align-items:center;gap:8px;margin-inline-start:calc(clamp(26px,4.4vw,43px) + 8px);min-height:34px;font-size:15px;font-weight:650;overflow-wrap:anywhere}
 .player::before {content:'';width:12px;height:12px;flex:none;border-radius:50%;border:1px solid #a29a8b;background:#2c2b29}
 .player.white::before {background:#eeeed2}
-#evalBar {position:relative;display:flex;align-items:end;justify-content:center;overflow:hidden;isolation:isolate;background:#252422;border:1px solid #777166;border-radius:5px;font-variant-numeric:tabular-nums}
-#evalFill {position:absolute;inset:auto 0 0;height:50%;z-index:-1;background:#efebe0;transition:height .28s ease}
-#evalValue {position:absolute;inset:auto 0 5px;color:#252422;font-size:clamp(8px,1.8vw,11px);font-weight:800;text-align:center}
-#evalBar[data-side=black] #evalValue {inset:5px 0 auto;color:#f5f2eb}
+#evalBar {position:relative;overflow:hidden;isolation:isolate;background:#171b16;border:1px solid #767c6e;border-radius:7px;font-variant-numeric:tabular-nums}
+#evalFill {position:absolute;inset:auto 0 0;height:50%;z-index:-1;background:#f4efdc;transition:height .28s ease}
+#evalBar::after {content:'';position:absolute;inset:50% 0 auto;border-top:1px solid #79925a;opacity:.65}
+#evalValue {position:absolute;inset:auto 0 6px;color:#262920;font-size:clamp(8px,1.75vw,11px);font-weight:800;text-align:center;white-space:nowrap}
+#evalBar[data-side=black] #evalValue {inset:6px 0 auto;color:#f4efdc}
 .controls {display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:11px;font-variant-numeric:tabular-nums}
 .controls button {padding:6px 0;font-size:18px}
 #caption {grid-column:1/-1;text-align:center;font-size:15px;color:var(--muted)}
@@ -48,53 +49,53 @@ h2 {font-size:25px;margin-bottom:16px}
 @keyframes mate-label {from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
 button,input,textarea,select {font:inherit}
 button {cursor:pointer;border:1px solid transparent;border-radius:9px;padding:9px 14px;font-weight:650;background:var(--green);color:#11170b;transition:background-color .15s,box-shadow .15s}
-button.secondary,button[aria-pressed=false]{background:#3b3936;color:var(--text);border-color:var(--line)}
+button.secondary,button[aria-pressed=false]{background:#373d33;color:var(--text);border-color:var(--line)}
 .controls button[aria-pressed=true] {background:var(--green);color:#11170b}
 button:hover:enabled {box-shadow:inset 0 0 0 100px #ffffff12}
 button:disabled {opacity:.4;cursor:default}
 :focus-visible {outline:3px solid #98c8ff;outline-offset:2px}
-input,textarea,select {max-width:100%;background:#22211f;color:var(--text);border:1px solid #69635b;border-radius:8px;padding:9px}
+input,textarea,select {max-width:100%;background:#22271f;color:var(--text);border:1px solid #5e6955;border-radius:8px;padding:9px}
 input[type=text],input[type=url],textarea {width:100%}
 label,summary {font-weight:600;display:block;margin:10px 0 6px}
 summary {cursor:pointer;color:var(--text)}details,p {margin:12px 0}
 .note,small,.status {color:var(--muted)}
-.result {padding:12px 14px;margin-bottom:18px;background:#3a3733;border-radius:10px}
+.result {padding:14px 16px;margin-bottom:15px;background:#242a22;border:1px solid var(--line);border-left:3px solid var(--review-accent,var(--green));border-radius:10px}
 .result h2 {font-size:20px;margin-bottom:6px}
 .result p {margin:6px 0}
-.result .result-engine {display:block;margin-top:8px}
-.result button {display:block;margin-top:10px}
+.result button {display:inline-block;margin-top:10px}
+.analysis-details {font-size:13px;margin:8px 0 0}
 .review-title {display:flex;align-items:center;gap:8px;line-height:1.25}
 .review-icon {display:inline-grid;place-items:center;background:var(--grade-color);color:#211e19;border-radius:50%;width:26px;height:26px;flex:none;font-size:14px;font-weight:900}
 .review-context {padding-left:9px;border-left:3px solid #a4b88f}
 #timeline {margin:18px 0 14px}
 .timeline-heading {display:flex;gap:8px;align-items:baseline;justify-content:space-between;flex-wrap:wrap;margin-bottom:4px}
 #timeline h3 {font-size:15px;margin:0}
-#timeline canvas {display:block;width:100%;height:104px;background:#232220;border:1px solid #69635b;border-radius:7px;cursor:pointer}
+#timeline canvas {display:block;width:100%;height:106px;background:#22271f;border:1px solid var(--line);border-radius:7px;cursor:pointer}
 #timeline output {color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
 .chart-key {display:flex;flex-wrap:wrap;gap:6px 12px;margin:6px 0 0;font-size:11px;color:var(--muted)}
 .chart-key span::before {content:'';display:inline-block;width:7px;height:7px;margin-right:4px;border-radius:50%;background:var(--marker)}
 #sourcePanel:not(.loaded)>summary {display:none}
 #sourcePanel.loaded {border-bottom:1px solid var(--line);padding-bottom:8px}
-#moves {max-height:252px;overflow:auto;scrollbar-width:thin;scroll-padding-top:30px}
+#moves {max-height:252px;overflow:auto;scrollbar-width:thin;scroll-padding-top:30px;border-radius:7px}
 #moves table {width:100%;border-collapse:collapse;table-layout:fixed;font-variant-numeric:tabular-nums}
-#moves thead {position:sticky;top:0;background:#34312d;z-index:1}
+#moves thead {position:sticky;top:0;background:#383f34;z-index:1}
 #moves th,#moves td {padding:4px;text-align:left;border-bottom:1px solid var(--line)}
 #moves th {font-size:13px;color:var(--muted)}
 #moves th:first-child {width:42px;text-align:center}
 #moves button {width:100%;display:flex;gap:4px;align-items:center;justify-content:space-between;background:transparent;color:var(--text);padding:5px 7px}
-#moves button.current {background:#49483b;box-shadow:inset 3px 0 #9fbd72}
+#moves button.current {background:#47513d;box-shadow:inset 3px 0 #a9ce80}
 .grade {font-size:11px;font-weight:700;color:var(--grade-color)}
 .preview {max-width:100%;max-height:230px;touch-action:none;cursor:crosshair;display:block}
 [hidden]{display:none!important}
 @media(max-width:820px){.layout{grid-template-columns:1fr}header{gap:12px}main{padding-top:18px}}
 @media(prefers-reduced-motion:reduce){button,#evalFill{transition:none}.mate-halo,.mate-label,.mate-loser .piece{animation:none}}
 </style>
-<main><header><h1>Estudo de partida</h1><nav aria-label="Modo de análise"><button id="gameTab" aria-pressed="true">Partida</button><button id="photoTab" aria-pressed="false">Duas imagens</button></nav></header>
+<main><header><h1>Revisão de partida</h1><nav aria-label="Modo de análise"><button id="gameTab" aria-pressed="true">Partida</button><button id="photoTab" aria-pressed="false">Duas imagens</button></nav></header>
 <div class="layout"><section>
 <div id="blackPlayer" class="player" aria-label="Pretas" hidden></div>
 <div class="board-frame"><div id="evalBar" role="img" aria-label="Avaliação indisponível"><span id="evalFill"></span><span id="evalValue" aria-hidden="true"></span></div><div id="board" class="board" role="img" aria-label="Tabuleiro"></div></div>
 <div id="whitePlayer" class="player white" aria-label="Brancas" hidden></div>
-<div class="controls"><span id="caption">Posição inicial</span><button id="first" class="secondary" aria-label="Posição inicial" title="Posição inicial">|◀︎</button><button id="prev" class="secondary" aria-label="Lance anterior" title="Lance anterior">←</button><button id="play" class="secondary" aria-label="Reprodução automática" title="Reproduzir" aria-pressed="false">▶︎</button><button id="next" class="secondary" aria-label="Próximo lance" title="Próximo lance">→</button><button id="last" class="secondary" aria-label="Último lance" title="Último lance">▶︎|</button></div></section>
+<div class="controls"><span id="caption">Posição inicial</span><button id="first" class="secondary" aria-label="Posição inicial" title="Posição inicial">«</button><button id="prev" class="secondary" aria-label="Lance anterior" title="Lance anterior">‹</button><button id="play" class="secondary" aria-label="Reprodução automática" title="Reproduzir" aria-pressed="false">▸</button><button id="next" class="secondary" aria-label="Próximo lance" title="Próximo lance">›</button><button id="last" class="secondary" aria-label="Último lance" title="Último lance">»</button></div></section>
 <section><div id="result" class="result" hidden></div>
 <div id="games"><details id="sourcePanel" open><summary>Abrir outra partida</summary><h2>Analisar uma partida</h2><label for="url">Link do Chess.com ou Lichess</label><input type="url" id="url" placeholder="https://lichess.org/…"><details id="pgnBox"><summary>Colar uma partida em PGN</summary><textarea id="pgn" rows="4" placeholder="1. e4 e5 2. Nf3 Nc6"></textarea></details><div class="row"><button id="run">Analisar partida</button><button class="secondary" id="demo">Usar exemplo</button></div></details>
 <div id="moves"></div><section id="timeline" hidden><div class="timeline-heading"><h3>Vantagem na partida</h3><output id="chartPoint"></output></div><canvas id="chart" role="slider" aria-label="Vantagem por lance" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" tabindex="0"></canvas><p class="chart-key"><span style="--marker:#a8ce76">Melhores lances</span><span style="--marker:#ff9788">Erros</span><span style="--marker:#f8d58a">Mate</span></p></section>
@@ -236,24 +237,44 @@ const explanations={
  'Erro':{icon:'?',color:'#ffb088',phrase:'foi um erro',detail:'A jogada piorou a avaliação de quem jogou.',marker:'loss'},
  'Capivarada':{icon:'??',color:'#ff9788',phrase:'foi uma capivarada',detail:'A jogada causou uma queda grande na avaliação.',marker:'loss'}
 };
-const percent=new Intl.NumberFormat('pt-BR',{style:'percent',maximumFractionDigits:0});
 const evaluation=new Intl.NumberFormat('pt-BR',{maximumFractionDigits:2,signDisplay:'exceptZero'});
+const barEvaluation=new Intl.NumberFormat('pt-BR',{maximumFractionDigits:1,signDisplay:'exceptZero'});
 const measured=value=>typeof value==='number'&&Number.isFinite(value);
 function mateText(mate,checkmate=false){
  const side=mate>0?'Brancas':'Pretas';
  if(checkmate) return 'Xeque-mate das '+side.toLowerCase();
  return side+' dão mate em '+Math.abs(mate);
 }
-function setEvaluation(review,before=false){
- const chance=before?review?.priorWhiteExpectation:review?.whiteExpectation;
+function positionEvaluation(review,before=false){
  const mate=before?review?.priorWhiteMate:review?.whiteMate;
+ if(mate){
+   const checkmate=review.checkmate&&!before;
+   return {balance:Number(mate>0),value:checkmate?'#':'M'+Math.abs(mate),description:mateText(mate,checkmate)};
+ }
+ if(review?.tablebase){
+   const balance=before?review.priorWhiteExpectation:review.whiteExpectation;
+   if(balance===0.5) return {balance,value:'0',description:'Empate com jogo perfeito · Syzygy'};
+   const side=balance===1?'Brancas':'Pretas';
+   return {balance,value:'V',description:side+' vencem com jogo perfeito · Syzygy'};
+ }
+ const cp=before?review?.priorWhiteCp:review?.whiteCp;
+ if(!measured(cp)) return {balance:.5,value:'',description:'Avaliação indisponível'};
+ const pawns=cp/100;
+ const side=cp>0?'Vantagem das brancas':cp<0?'Vantagem das pretas':'Posição equilibrada';
+ return {
+   balance:.5+.46*Math.tanh(pawns/5),
+   value:barEvaluation.format(pawns),
+   description:side+' · '+evaluation.format(pawns)+' peões do ponto de vista das brancas'
+ };
+}
+function setEvaluation(review,before=false){
+ const {balance,value:score,description}=positionEvaluation(review,before);
  const bar=el('evalBar'), fill=el('evalFill'), value=el('evalValue');
- fill.style.height=(measured(chance)?100*chance:50)+'%';
- bar.dataset.side=(mate?mate>0:!measured(chance)||chance>=.5)?'white':'black';
- value.textContent=mate?(review.checkmate&&!before?'#':'M'+Math.abs(mate)):measured(chance)?percent.format(Math.max(chance,1-chance)):'';
- bar.setAttribute('aria-label',mate?mateText(mate,review.checkmate&&!before):measured(chance)
-   ?'Índice de vantagem: brancas '+percent.format(chance)+', pretas '+percent.format(1-chance)
-   :'Avaliação indisponível');
+ fill.style.height=(100*balance)+'%';
+ bar.dataset.side=balance<.5?'black':'white';
+ value.textContent=score;
+ bar.title=description;
+ bar.setAttribute('aria-label',description);
 }
 function gradeIcon(grade,cssClass){
  const icon=document.createElement('span');
@@ -285,6 +306,7 @@ function result(r){
    return element;
  };
  const grade=explanations[r?.label],lance=turn?turnLabel(turn):r.played;
+ panel.style.setProperty('--review-accent',grade?.color||'var(--green)');
  const title=add('h2',grade?lance+' '+grade.phrase+'.':'Lance '+lance,'review-title');
  if(grade) title.prepend(gradeIcon(grade,'review-icon'));
  if(grade){
@@ -302,23 +324,8 @@ function result(r){
    add('p',analyzing?'A análise deste lance está pendente.':'A avaliação deste lance está indisponível.','note');
    return;
  }
- if(r.best) add('p','Melhor lance na posição anterior: '+r.best);
- if(r.reply) add('p','Melhor resposta após o lance: '+r.reply);
- if(r.tablebase){
-   const outcome=r.whiteExpectation===0.5?'empate':r.whiteExpectation===1?'vitória das brancas':'vitória das pretas';
-   add('p','Syzygy confirma '+outcome+' com jogo perfeito.');
- }
- if(r.whiteMate) add('p',mateText(r.whiteMate,r.checkmate)+'.');
- else if(!r.tablebase&&measured(r.score)) add('p','Avaliação para quem jogou: '+evaluation.format(r.score)+' peões.');
- if(measured(r.loss)&&r.loss>0){
-   const drop=new Intl.NumberFormat('pt-BR',{maximumFractionDigits:1}).format(r.loss*100);
-   add('p','Este lance perdeu '+drop+' pontos percentuais em relação a '+r.best+'.');
- }
- if(r.vector){
-   const names=['Material','Domínio central','Ataque','Defesa'];
-   add('small','Posição de quem jogou · '+r.vector.map((v,i)=>names[i]+' '+evaluation.format(v)).join(' · '));
- }
- add('small','Stockfish 19 Lite · profundidade '+r.depth,'result-engine');
+ if(r.best) add('p','Melhor continuação · '+r.best+(r.reply?' / Resposta ao lance jogado · '+r.reply:''));
+ if(r.whiteMate || r.tablebase) add('p',positionEvaluation(r).description);
  if(moveSquares(r.bestUci).length){
    const button=document.createElement('button');
    button.className='secondary';
@@ -345,17 +352,32 @@ function result(r){
    updateButton();
    panel.append(button);
  }
+ const details=add('details','','analysis-details');
+ const info=[
+   'Stockfish 19 Lite · profundidade '+r.depth,
+   positionEvaluation(r).description
+ ];
+ if(r.loss>0) info.push('Queda no índice de vantagem · '+evaluation.format(r.loss*100)+' pontos');
+ if(r.vector){
+   const names=['Material','Domínio central','Ataque','Defesa'];
+   info.push(r.vector.map((value,index)=>names[index]+' '+evaluation.format(value)).join(' · '));
+ }
+ const summary=document.createElement('summary');
+ summary.textContent='Detalhes da análise';
+ details.append(summary);
+ for(const note of info){
+   const line=document.createElement('p');
+   line.textContent=note;
+   details.append(line);
+ }
 }
 const chart=el('chart');
 const chartInset=9;
-function positionText(index){
+function positionText(index,before=false){
  const review=reviews[index];
- const label=index<0?'Posição inicial':turnLabel(game.turns[index]);
- const mate=index<0?reviews[0]?.priorWhiteMate:review?.whiteMate;
- const chance=index<0?reviews[0]?.priorWhiteExpectation:review?.whiteExpectation;
- const delta=review?Math.round(100*(chance-review.priorWhiteExpectation)):0;
- const change=delta?' · '+(delta>0?'+':'')+delta+' p.p. para as brancas':'';
- return label+(mate?' · '+mateText(mate,review?.checkmate):measured(chance)?' · Brancas '+percent.format(chance)+change:'');
+ const label=index<0?'Posição inicial':(before?'Antes de ':'')+turnLabel(game.turns[index]);
+ const current=positionEvaluation(index<0?reviews[0]:review,before||index<0);
+ return current.value?label+' · '+current.value:label;
 }
 function renderChart(){
  if(!game||mode!=='game') return;
@@ -381,8 +403,8 @@ function renderChart(){
  ctx.moveTo(x(active),0);
  ctx.lineTo(x(active),height);
  ctx.stroke();
- const points=[reviews[0]?.priorWhiteExpectation,...reviews.map(review=>review.whiteExpectation)];
- if(measured(points[0])){
+ const points=[positionEvaluation(reviews[0],true).balance,...reviews.map(review=>positionEvaluation(review).balance)];
+ if(reviews.length){
    ctx.beginPath();
    ctx.moveTo(x(0),y(.5));
    points.forEach((chance,index)=>ctx.lineTo(x(index),y(chance)));
@@ -407,20 +429,22 @@ function renderChart(){
      if(!marker&&!mate) continue;
      ctx.fillStyle=mate?'#f8d58a':marker==='best'?'#a8ce76':'#ff9788';
      ctx.beginPath();
-     ctx.arc(x(index+1),y(review.whiteExpectation),mate?4:3,0,2*Math.PI);
+     ctx.arc(x(index+1),y(points[index+1]),mate?4:3,0,2*Math.PI);
      ctx.fill();
    }
    if(measured(points[active])){
      ctx.strokeStyle='#fff9e3';
      ctx.beginPath();
-     ctx.arc(x(active),y(points[active]),5,0,2*Math.PI);
+     const balance=showingBest?positionEvaluation(reviews[selected],true).balance:points[active];
+     ctx.arc(x(active),y(balance),5,0,2*Math.PI);
      ctx.stroke();
    }
  }
  chart.setAttribute('aria-valuemax',count);
  chart.setAttribute('aria-valuenow',active);
- chart.setAttribute('aria-valuetext',positionText(active-1));
- el('chartPoint').textContent=positionText(active-1);
+ const current=positionText(selected,showingBest);
+ chart.setAttribute('aria-valuetext',current);
+ el('chartPoint').textContent=current;
 }
 function chartIndex(event){
  const bounds=chart.getBoundingClientRect(), width=bounds.width-2*chartInset;
@@ -429,7 +453,7 @@ function chartIndex(event){
 }
 chart.onclick=event=>navigate(chartIndex(event));
 chart.onpointermove=event=>{el('chartPoint').textContent=positionText(chartIndex(event));};
-chart.onpointerleave=()=>{el('chartPoint').textContent=positionText(selected-(showingBest?1:0));};
+chart.onpointerleave=()=>{el('chartPoint').textContent=positionText(selected,showingBest);};
 new ResizeObserver(renderChart).observe(chart);
 let moveButtons=[];
 function moveTable(turns){
@@ -495,7 +519,7 @@ function updateControls(){
  el('first').disabled=el('prev').disabled=selected<0;
  el('next').disabled=el('last').disabled=end;
  el('play').disabled=!game;
- el('play').textContent=autoplay?'Ⅱ':'▶︎';
+ el('play').textContent=autoplay?'Ⅱ':'▸';
  el('play').setAttribute('aria-pressed',Boolean(autoplay));
  el('play').title=autoplay?'Pausar':'Reproduzir';
 }
@@ -536,12 +560,27 @@ async function run(demo=false, usePgn=false){
  }catch(e){if(id===job){el('sourcePanel').open=true;el('pgnBox').open=true;msg(e.message)}}finally{if(id===job){el('run').disabled=false;analyzing=false}}
 }
 async function analyzeTurns(g,id){
+ const lanes=typeof reviewConcurrency==='number'?reviewConcurrency:1;
+ const tasks=new Map();
+ const schedule=index=>{
+   if(index>=g.turns.length) return;
+   const data={fen:g.start,history:g.turns.slice(0,index).map(m=>m.uci),uci:g.turns[index].uci};
+   // Observe both pending promises even if the user cancels the review.
+   tasks.set(index,api('/review',data,index%lanes).then(review=>({review}),error=>({error})));
+ };
+ for(let i=0;i<lanes;i++) schedule(reviews.length+i);
  for(let i=reviews.length;i<g.turns.length;i++){
    const t=g.turns[i];
    if(id!==job)return;
    msg('Analisando lance '+(i+1)+' de '+g.turns.length+'…');
-   const r=await api('/review',{fen:g.start,history:g.turns.slice(0,i).map(m=>m.uci),uci:t.uci});
+   const {review:r,error}=await tasks.get(i);
    if(id!==job)return;
+   if(error){
+     if(typeof cancelReview==='function') cancelReview();
+     throw error;
+   }
+   tasks.delete(i);
+   schedule(i+lanes);
    reviews[i]=r;
    const grade=moveButtons[i].lastElementChild;
    grade.textContent=r.label;
@@ -579,7 +618,7 @@ function photoBoard(updateResult=true){
  const mateWinner=after&&photoReview?.played.endsWith('#')?photoReview.mover:null;
  el('caption').textContent=el('which').value;
  draw(positions[el('which').selectedIndex]||'8/8/8/8/8/8/8/8',{mateWinner});
- setEvaluation(photoReview);
+ setEvaluation(photoReview,!after);
  if(after&&photoReview) setBoardBadge(photoReview.playedUci,photoReview);
  if(updateResult) result(photoReview);
 }

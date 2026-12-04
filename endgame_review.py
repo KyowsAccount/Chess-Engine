@@ -33,7 +33,12 @@ def apply_tablebase(review, board, move):
             review["mateEvent"] = None
     if review["mateEvent"] == "delayed" and review["label"] == "Excelente":
         review["label"] = "Bom"
+    before_white = before if board.turn else 1-before
+    after_white = after if board.turn else 1-after
+    if replaced or review.get("priorWhiteExpectation") != before_white:
+        review["priorWhiteCp"] = None
+    if review.get("whiteExpectation") != after_white:
+        review["whiteCp"] = None
     review.update(tablebase=True, best=best["san"], bestUci=best["uci"], loss=loss,
-                  priorWhiteExpectation=before if board.turn else 1-before,
-                  whiteExpectation=after if board.turn else 1-after)
+                  priorWhiteExpectation=before_white, whiteExpectation=after_white)
     return review

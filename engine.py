@@ -99,16 +99,37 @@ def expectation(score):
     return 1/(1+odds) if scaled >= 0 else odds/(1+odds)
 
 
-def _analyse(engine, board, depth, root_moves=None):
-    lines = engine.analyse(board, chess.engine.Limit(depth=depth), multipv=2, root_moves=root_moves)
-    for line in lines:
-        # Stockfish can give a small nonzero score to a terminal draw.
-        child = board.copy(stack=True)
-        child.push(line["pv"][0])
-        outcome = child.outcome()
-        if outcome and outcome.winner is None:
-            line["score"] = chess.engine.PovScore(chess.engine.Cp(0), board.turn)
-    return lines
+def _analyse(engine, board, depth, *, root_moves=None, stop_if_stable=None):
+    """Keep comparable answers from complete, exact MultiPV iterations."""
+    count = min(2, len(root_moves) if root_moves else board.legal_moves.count())
+    rounds = {}
+    terminal_draws = {}
+    with engine.analysis(board, chess.engine.Limit(depth=depth), multipv=2, root_moves=root_moves) as analysis:
+        for info in analysis:
+            if ("depth" not in info or not info.get("pv") or "score" not in info
+                    or info.get("lowerbound") or info.get("upperbound")):
+                continue
+            reached = info["depth"]
+            round_lines = rounds.setdefault(reached, {})
+            root = info["pv"][0]
+            if root not in terminal_draws:
+                child = board.copy(stack=True)
+                child.push(root)
+                outcome = child.outcome()
+                terminal_draws[root] = outcome is not None and outcome.winner is None
+            if terminal_draws[root]:
+                info = {**info, "score": chess.engine.PovScore(chess.engine.Cp(0), board.turn)}
+            round_lines[info.get("multipv", 1)] = info
+            if stop_if_stable and len(round_lines) == count:
+                if stop_if_stable(reached, [round_lines[i] for i in range(1, count + 1)]):
+                    analysis.stop()
+                    stop_if_stable = None
+        finished_move = analysis.wait().move
+    for reached in sorted(rounds, reverse=True):
+        round_lines = rounds[reached]
+        if len(round_lines) == count and round_lines[1]["pv"][0] == finished_move:
+            return [round_lines[i] for i in range(1, count + 1)]
+    raise ValueError("A busca terminou sem variantes comparáveis. Tente analisar novamente.")
 
 
 def _quiet_best(lines, played, color, depth):
@@ -121,21 +142,26 @@ def _quiet_best(lines, played, color, depth):
 
 
 def _search(engine, board, move, offered):
-    deepest = min(SEARCH_DEPTH, 24)
-    stages = [depth for depth in (16, 20) if depth < deepest] + [deepest]
     previous_best = None
-    for depth in stages:
-        if depth == 20 and depth < deepest and previous_best is None:
-            continue
-        lines = _analyse(engine, board, depth)
+
+    def stop_if_stable(depth, lines):
+        nonlocal previous_best
+        if depth not in (16, 20):
+            return False
         played = next((line for line in lines if line["pv"][0] == move), None)
-        stable_best = None if offered else _quiet_best(lines, played, board.turn, depth)
-        if depth == 20 and stable_best is not None and stable_best == previous_best:
-            break
-        previous_best = stable_best
+        stable_best = _quiet_best(lines, played, board.turn, depth)
+        if depth == 16:
+            previous_best = stable_best
+            return False
+        return stable_best is not None and stable_best == previous_best
+
+    deepest = min(SEARCH_DEPTH, 24)
+    allow_early_stop = deepest > 20 and not offered
+    lines = _analyse(engine, board, deepest, stop_if_stable=stop_if_stable if allow_early_stop else None)
+    played = next((line for line in lines if line["pv"][0] == move), None)
     runner_up = expectation(lines[1]["score"].pov(board.turn)) if len(lines) > 1 else None
     if played is None:
-        lines = _analyse(engine, board, depth, root_moves=[lines[0]["pv"][0], move])
+        lines = _analyse(engine, board, deepest, root_moves=[lines[0]["pv"][0], move])
         played = next((line for line in lines if line["pv"][0] == move), None)
         if played is None or len(lines) != 2:
             raise ValueError("O motor não confirmou as duas alternativas.")
@@ -187,6 +213,7 @@ def review(board, move):
     key = opening_key(position)
     result = {"loss": loss, "book": key in BOOK, "opening": BOOK.get(key), "forced": forced,
             "depth": min(best["depth"], played["depth"]), "mateEvent": mate_event,
+            "priorWhiteCp": best["score"].white().score(), "whiteCp": played["score"].white().score(),
             "priorWhiteMate": perspective*best_score.mate() if best_score.is_mate() else None,
             "priorWhiteExpectation": before if board.turn else 1-before,
             "whiteExpectation": after if board.turn else 1-after,

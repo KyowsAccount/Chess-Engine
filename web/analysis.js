@@ -72,17 +72,6 @@ function label(loss,isBest,before,runnerUp,forced,sacrifice,mateDistance) {
   return 'Capivarada';
 }
 function openingKey(fen) {return fen.split(' ').slice(0,4).join(' ')}
-async function searchPosition(pos,position,depth,moves){
-  const lines=await analyseUci(position,depth,moves);
-  for(const line of lines) {
-    pos.move(line.pv[0]);
-    if(pos.isStalemate() || pos.isInsufficientMaterial() || (!pos.isCheckmate() && (pos._halfMoves>=150 || pos._getPositionCount(pos._hash)>=5))) {
-      line.expectation=0.5;line.score=0;line.mateDistance=null;
-    }
-    pos.undo();
-  }
-  return lines;
-}
 async function reviewMove(pos,uci,position,url) {
   const legal=pos.moves({verbose:true});
   const played=legal.find(m=>m.lan===uci);
@@ -93,21 +82,36 @@ async function reviewMove(pos,uci,position,url) {
   const sacrifice=['n','b','r','q'].includes(played.piece) && captures.some(m=>
     m.to===played.to && m.captured && values[played.piece]-(values[played.captured]||0)-values[m.piece]>=150);
   pos.undo();
-  let previous,lines,actual,runnerUp;
-  for(const depth of [16,20,24]){
-    if(depth===20 && !previous) continue;
-    lines=await searchPosition(pos,position,depth);
-    actual=lines.find(line=>line.pv[0]===uci);
-    const top=lines[0], second=lines[1];
-    const quiet=!sacrifice && actual && second && lines.every(line=>line.mateDistance===null && line.depth>=depth)
-      && top.expectation>=0.35 && top.expectation<=0.65 && top.expectation-actual.expectation<=0.012 && Math.abs(top.expectation-second.expectation)<0.10;
-    if(depth===20 && quiet && previous===top.pv[0]) break;
-    previous=quiet?top.pv[0]:null;
+  const terminalDraws=new Map();
+  function normalizeDraw(line){
+    const root=line.pv[0];
+    if(!terminalDraws.has(root)){
+      pos.move(root);
+      const automaticDraw=pos.isStalemate() || pos.isInsufficientMaterial() ||
+        (!pos.isCheckmate() && (pos._halfMoves>=150 || pos._getPositionCount(pos._hash)>=5));
+      pos.undo();
+      terminalDraws.set(root,automaticDraw);
+    }
+    if(terminalDraws.get(root)) Object.assign(line,{expectation:.5,cp:0,score:0,mateDistance:null});
   }
-  runnerUp=lines[1]?.expectation;
+  let previous;
+  function stopIfStable(depth,lines){
+    if(depth!==16 && depth!==20) return false;
+    const playedLine=lines.find(line=>line.pv[0]===uci);
+    const top=lines[0], second=lines[1];
+    const quiet=playedLine && lines.every(line=>line.mateDistance===null)
+      && top.expectation>=0.35 && top.expectation<=0.65
+      && top.expectation-playedLine.expectation<=0.012 && Math.abs(top.expectation-second.expectation)<0.10;
+    if(depth===16) previous=quiet?top.pv[0]:null;
+    return depth===20 && quiet && previous===top.pv[0];
+  }
+  const count=Math.min(2,legal.length);
+  const mayStopEarly=!sacrifice && count===2;
+  let lines=await analyseUci(position,24,count,[],normalizeDraw,mayStopEarly?stopIfStable:null);
+  let actual=lines.find(line=>line.pv[0]===uci);
+  let runnerUp=lines[1]?.expectation;
   if(!actual){
-    const original=lines;
-    lines=await searchPosition(pos,position,24,[original[0].pv[0],uci]);
+    lines=await analyseUci(position,24,2,[lines[0].pv[0],uci],normalizeDraw);
     actual=lines.find(line=>line.pv[0]===uci);
     if(!actual||lines.length!==2) throw Error('O motor não confirmou as duas alternativas.');
     runnerUp=Math.max(runnerUp??0,lines[1].expectation);
@@ -131,6 +135,8 @@ async function reviewMove(pos,uci,position,url) {
   if(mateEvent==='delayed' && grade==='Excelente') grade='Bom';
   return {vector,playedUci:uci,played:played.san,bestUci,best:bestMove.san,reply,score:actual.score,label:grade,
     mateEvent,depth:Math.min(best.depth,actual.depth),priorWhiteMate:bestMate===null?null:perspective*bestMate,
+    priorWhiteCp:best.cp===null?null:Math.round(perspective*best.cp),
+    whiteCp:actual.cp===null?null:Math.round(perspective*actual.cp),
     loss,forced,book:Object.hasOwn(openingBook,key),opening:openingBook[key]||null,
     priorWhiteExpectation:perspective===1?before:1-before,whiteExpectation:perspective===1?after:1-after,
     checkmate:pos.isCheckmate(),whiteMate:actual.mateDistance===null?null:
@@ -153,6 +159,8 @@ function applyTablebase(review,proof,color){
     }
   }
   if(review.mateEvent==='delayed'&&review.label==='Excelente') review.label='Bom';
+  if(replaced || review.priorWhiteExpectation!==(color==='w'?before:1-before)) review.priorWhiteCp=null;
+  if(review.whiteExpectation!==(color==='w'?after:1-after)) review.whiteCp=null;
   return Object.assign(review,{tablebase:true,best:best.san,bestUci:best.uci,loss:before-after,
     priorWhiteExpectation:color==='w'?before:1-before,whiteExpectation:color==='w'?after:1-after});
 }
